@@ -334,7 +334,7 @@ if ($doExcel) {
     $label = "{0:N0} x {1} ({2:N0} M cells)" -f $xr, $xc, ($cells / 1e6)
     $before = @(Get-Process EXCEL -ErrorAction SilentlyContinue | ForEach-Object Id)
     $xl = $null; $wb = $null; $xlPid = $null
-    $T = [ordered]@{}
+    $XT = [ordered]@{}
     try {
         $xl = New-Object -ComObject Excel.Application
         $xlPid = @(Get-Process EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object Id) | Select-Object -First 1
@@ -347,44 +347,44 @@ if ($doExcel) {
 
         Write-Host "   1/7 Generating $label random numbers..."
         $data.Formula = '=RANDBETWEEN(1,1000000)'; $xl.Calculate()
-        $T['Generate data'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+        $XT['Generate data'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
 
         Write-Host "   2/7 Converting formulas to values (copy / paste values)..."
         [void]$data.Copy(); [void]$data.PasteSpecial(-4163); $xl.CutCopyMode = $false
-        $T['Paste values'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+        $XT['Paste values'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
 
         Write-Host "   3/7 SUM formula on every row..."
         $ws.Range($ws.Cells.Item(1, $xc + 1), $ws.Cells.Item($xr, $xc + 1)).FormulaR1C1 = "=SUM(RC1:RC$xc)"
         $xl.Calculate()
-        $T['SUM every row'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+        $XT['SUM every row'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
 
         Write-Host "   4/7 VLOOKUP 5,000 lookups across all rows..."
         $lk = [math]::Min(5000, $xr)
         $ws.Range($ws.Cells.Item(1, $xc + 2), $ws.Cells.Item($lk, $xc + 2)).FormulaR1C1 = "=VLOOKUP(RC2,R1C1:R${xr}C2,2,FALSE)"
         $xl.Calculate()
-        $T['VLOOKUP x5000'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+        $XT['VLOOKUP x5000'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
 
         Write-Host "   5/7 Sorting all rows..."
         $xl.Calculation = -4135
         [void]$data.Sort($ws.Range('B1'), 1, [Type]::Missing, [Type]::Missing, 1, [Type]::Missing, 1, 2)
-        $T['Sort'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+        $XT['Sort'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
 
         Write-Host "   6/7 Filter (AutoFilter > 500000)..."
         [void]$data.AutoFilter(2, '>500000'); $ws.AutoFilterMode = $false
-        $T['Filter'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+        $XT['Filter'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
 
         Write-Host "   7/7 Saving .xlsx..."
         $tmpX = Join-Path $env:TEMP "lc_excel_test_$stamp.xlsx"
         $wb.SaveAs($tmpX, 51)
-        $T['Save .xlsx'] = $sw.Elapsed.TotalSeconds
+        $XT['Save .xlsx'] = $sw.Elapsed.TotalSeconds
         $fileMB = [math]::Round((Get-Item $tmpX).Length / 1MB, 1)
 
         $peakGB = $null
         if ($xlPid) { $p = Get-Process -Id $xlPid; $p.Refresh(); $peakGB = [math]::Round($p.PeakWorkingSet64 / 1GB, 2) }
-        $total = ($T.Values | Measure-Object -Sum).Sum
+        $total = ($XT.Values | Measure-Object -Sum).Sum
         $spm = $total / ($cells / 1e6)
 
-        foreach ($k in $T.Keys) { Add-R 'Excel Test' $k ("{0:N1} s" -f $T[$k]) }
+        foreach ($tk in $XT.Keys) { Add-R 'Excel Test' $tk ("{0:N1} s" -f $XT[$tk]) }
         Add-R 'Excel Test' 'File size' "$fileMB MB"
         if ($peakGB) {
             $memPct = $peakGB / $K.RAM * 100
