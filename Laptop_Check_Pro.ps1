@@ -356,15 +356,28 @@ $R | Export-Csv -Path "$out\report.csv" -NoTypeInformation -Encoding UTF8
 Set-Clipboard -Value $summary
 Start-Process "$out\REPORT.html"
 
-# Optional: send to Telegram
-if ($TelegramBotToken -and $TelegramChatId) {
-    $s = Read-Host "Send report to Telegram? (Y/N)"
-    if ($s -match '^[Yy]') {
-        $api = "https://api.telegram.org/bot$TelegramBotToken"
-        curl.exe -s -X POST "$api/sendMessage" -d "chat_id=$TelegramChatId" --data-urlencode "text@$out\SUMMARY.txt" | Out-Null
-        curl.exe -s -X POST "$api/sendDocument" -F "chat_id=$TelegramChatId" -F "document=@$out\REPORT.html" | Out-Null
-        Write-Host "Sent to Telegram." -ForegroundColor Green
+# Telegram: send summary + full report (automatic when a token is given)
+if ($TelegramBotToken) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $api = "https://api.telegram.org/bot$TelegramBotToken"
+    if (-not $TelegramChatId) {
+        for ($try = 0; $try -lt 3 -and -not $TelegramChatId; $try++) {
+            $u = Invoke-RestMethod "$api/getUpdates"
+            $last = @($u.result | Where-Object { $_.message }) | Select-Object -Last 1
+            if ($last) { $TelegramChatId = $last.message.chat.id }
+            else { Read-Host "   Telegram: open your bot, send it any message (e.g. hi), then press Enter" | Out-Null }
+        }
     }
+    if ($TelegramChatId) {
+        Write-Host "Sending report to Telegram..." -ForegroundColor Yellow
+        $tgFile = Join-Path $out ("Report_{0}_{1}.html" -f ($K.Serial -replace '[^\w-]', ''), $stamp)
+        Copy-Item "$out\REPORT.html" $tgFile -Force
+        $cap = "{0} | S/N {1} | PASS {2} WARN {3} FAIL {4}" -f $K.Model, $K.Serial, $pass, $warns.Count, $fails.Count
+        curl.exe -s -X POST "$api/sendMessage" -d "chat_id=$TelegramChatId" --data-urlencode "text@$out\SUMMARY.txt" | Out-Null
+        curl.exe -s -X POST "$api/sendDocument" -F "chat_id=$TelegramChatId" -F "caption=$cap" -F "document=@$tgFile" | Out-Null
+        curl.exe -s -X POST "$api/sendDocument" -F "chat_id=$TelegramChatId" -F "document=@$out\battery-report.html" | Out-Null
+        Write-Host "Sent to Telegram: summary + full report + battery report." -ForegroundColor Green
+    } else { Write-Host "Telegram: no chat found - not sent." -ForegroundColor Yellow }
 }
 
 if ($K.Serial) {
