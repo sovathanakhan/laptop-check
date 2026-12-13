@@ -544,7 +544,7 @@ if ($fails.Count -gt 0)     { $verdict = '🔴 មានបញ្ហា - កុ
 elseif ($warns.Count -gt 0) { $verdict = '🟠 អាចទិញបាន - តែមានចំណុចត្រូវពិនិត្យ'; $vc = '#ef6c00' }
 else                        { $verdict = '🟢 ល្អ - អាចទិញបាន'; $vc = '#2e7d32' }
 
-$kh = @{ Input='Keyboard/Touchpad'; Ports='USB'; 'Excel Test'='Excel test'; 'Big Data'='Big data'; Graphics='GPU'; Performance='ល្បឿន'; 'Use case'='Use case'; System='ព័ត៌មាន'; CPU='CPU'; RAM='RAM'; Battery='ថ្ម'; Storage='SSD'; Display='អេក្រង់'; Network='Wi-Fi/Bluetooth';
+$kh = @{ 'Excel Test'='Excel test'; 'Big Data'='Big data'; Graphics='GPU'; Performance='ល្បឿន'; 'Use case'='Use case'; System='ព័ត៌មាន'; CPU='CPU'; RAM='RAM'; Battery='ថ្ម'; Storage='SSD'; Display='អេក្រង់'; Network='Wi-Fi/Bluetooth';
          Devices='កាមេរ៉ា/សំឡេង'; Windows='Windows'; Excel='Excel'; BIOS='BIOS'; Input='Keyboard/Touchpad'; Ports='រន្ធ USB/HDMI'; Body='តួម៉ាស៊ីន' }
 $goodCats = @()
 foreach ($g in ($R | Group-Object Cat)) {
