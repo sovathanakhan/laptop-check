@@ -50,19 +50,31 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 if (-not $isAdmin) { Write-Host "WARNING: not Administrator - SSD/BIOS/speed checks may be limited." -ForegroundColor Yellow }
 
 Write-Host ""
-Write-Host "Choose test mode:" -ForegroundColor Cyan
-Write-Host "  [1] Buy check - full 9-step inspection (default)"
-Write-Host "  [2] PRO - buy check + Excel big-data + 1.5M-row test + design/video/gaming profile"
-Write-Host "  [3] Excel big-data test + 1.5M-row test only"
-Write-Host "  [4] Performance profile only (design / video / gaming / IT)"
-$mode = Read-Host "Mode (1-4, Enter = 1)"
-$doBuy   = $mode -notin '3', '4'
-$doExcel = $mode -in '2', '3'
-$doBig   = $mode -in '2', '3'
-$doPerf  = $mode -in '2', '4'
+if (-not $Mode) {
+    Write-Host "Choose test mode (AUTO - no questions during the test):" -ForegroundColor Cyan
+    Write-Host "  [1] Buy check - automatic hardware inspection"
+    Write-Host "  [2] PRO - buy check + Excel + Big Data (1,100,000 x 16,000) + design/video/gaming profile"
+    Write-Host "  [3] Excel + Big Data only"
+    Write-Host "  [4] Design / Video / Game / IT profile only"
+    Write-Host "  Starting [2] PRO automatically in 10 seconds - press 1-4 to choose..." -ForegroundColor Yellow
+    $Mode = '2'
+    $endT = (Get-Date).AddSeconds(10)
+    try {
+        while ((Get-Date) -lt $endT) {
+            if ([Console]::KeyAvailable) { $kc = [string][Console]::ReadKey($true).KeyChar; if ('1234'.Contains($kc) -and $kc) { $Mode = $kc; break } }
+            Start-Sleep -Milliseconds 100
+        }
+    } catch {}
+}
+$Mode = "$Mode"
+Write-Host "Mode: $Mode" -ForegroundColor Green
+$doBuy   = $Mode -notin '3', '4'
+$doExcel = $Mode -in '2', '3'
+$doBig   = $Mode -in '2', '3'
+$doPerf  = $Mode -in '2', '4'
 
 # ---------------------------------------------------------------------
-Step "[1/9] Spec check: model, CPU, RAM"
+Step "[1/7] Spec check: model, CPU, RAM"
 $cs   = Get-CimInstance Win32_ComputerSystem
 $csp  = Get-CimInstance Win32_ComputerSystemProduct
 $bios = Get-CimInstance Win32_BIOS
@@ -70,7 +82,7 @@ $serial = "$($bios.SerialNumber)".Trim()
 $K.Model = "$($csp.Version)"; $K.Serial = $serial
 Add-R 'System' 'Brand' $cs.Manufacturer
 Add-R 'System' 'Model' ("{0}  ({1})" -f $csp.Version, $csp.Name) 'INFO' 'ត្រូវដូចក្នុង Quote'
-Add-R 'System' 'Serial Number' $serial 'INFO' 'ដាក់ក្នុង pcsupport.lenovo.com ដើម្បីមើល spec ដើម និងការធានា'
+Add-R 'System' 'Serial Number' $serial 'INFO' 'ដាក់ Serial ក្នុង pcsupport.lenovo.com/warrantylookup ដើម្បីមើល spec ដើម និងការធានា'
 Add-R 'System' 'BIOS version' ("{0}  ({1})" -f $bios.SMBIOSBIOSVersion, $bios.ReleaseDate)
 
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
@@ -93,7 +105,7 @@ foreach ($m in $mods) {
 
 if ($doBuy) {
 # ---------------------------------------------------------------------
-Step "[2/9] Battery report"
+Step "[2/7] Battery report"
 $xmlPath = Join-Path $out 'battery.xml'
 powercfg /batteryreport /output "$out\battery-report.html" | Out-Null
 powercfg /batteryreport /output "$xmlPath" /xml | Out-Null
@@ -125,11 +137,18 @@ if (-not $foundBat) { Add-R 'Battery' 'Battery' 'Not detected' 'FAIL' 'រកម
 $wb = Get-CimInstance Win32_Battery | Select-Object -First 1
 if ($wb) {
     $chg = if ($wb.BatteryStatus -eq 2) { 'Charger connected' } else { 'On battery' }
-    Add-R 'Battery' 'Charge now' ("{0} %  - {1}" -f $wb.EstimatedChargeRemaining, $chg) 'INFO' 'ដោត/ដក charger ដើម្បីតេស្ត'
+    Add-R 'Battery' 'Charge now' ("{0} %  - {1}" -f $wb.EstimatedChargeRemaining, $chg)
+}
+$bs = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus | Select-Object -First 1
+if ($bs) {
+    if ($bs.PowerOnline -and $bs.Charging) { Add-R 'Battery' 'Charger test' ("Charging at {0:N1} W" -f ($bs.ChargeRate / 1000)) 'PASS' 'Charger និងរន្ធសាកដំណើរការ' }
+    elseif ($bs.PowerOnline -and $wb.EstimatedChargeRemaining -ge 95) { Add-R 'Battery' 'Charger test' 'Plugged in, battery full' 'PASS' 'Charger ដំណើរការ' }
+    elseif ($bs.PowerOnline) { Add-R 'Battery' 'Charger test' 'Plugged in but NOT charging' 'WARN' 'ដោត charger ហើយតែមិនសាក - ពិនិត្យ charger/ថ្ម' }
+    else { Add-R 'Battery' 'Charger test' ("On battery, using {0:N1} W" -f ($bs.DischargeRate / 1000)) 'SKIP' 'ដោត charger ដើម្បីតេស្តការសាក' }
 }
 
 # ---------------------------------------------------------------------
-Step "[3/9] SSD / storage health"
+Step "[3/7] SSD / storage health"
 foreach ($d in @(Get-PhysicalDisk)) {
     $rc = $d | Get-StorageReliabilityCounter
     if (-not $K.SSD) { $K.SSD = '{0}GB' -f [math]::Round($d.Size / 1GB) }
@@ -152,7 +171,7 @@ $K.CFree = GB $c.FreeSpace
 Add-R 'Storage' 'Drive C:' ("{0} GB free of {1} GB" -f (GB $c.FreeSpace), (GB $c.Size))
 
 # ---------------------------------------------------------------------
-Step "[4/9] Screen, Wi-Fi, Bluetooth, camera, audio, drivers"
+Step "[4/7] Screen, Wi-Fi, Bluetooth, camera, audio, drivers"
 foreach ($v in @(Get-CimInstance Win32_VideoController)) {
     $res = "{0} x {1}" -f $v.CurrentHorizontalResolution, $v.CurrentVerticalResolution
     if ($v.CurrentHorizontalResolution -ge 1920) { Add-R 'Display' $v.Name $res 'PASS' 'Full HD' }
@@ -177,12 +196,29 @@ $snd = @(Get-CimInstance Win32_SoundDevice)
 if ($snd.Count -gt 0) { Add-R 'Devices' 'Audio' (($snd | ForEach-Object Name) -join '; ') 'PASS' }
 $fp = @(Get-PnpDevice -Class Biometric -PresentOnly)
 if ($fp.Count -gt 0) { Add-R 'Devices' 'Fingerprint' 'Detected' 'INFO' }
+foreach ($id in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID)) {
+    $mf = -join ($id.ManufacturerName | Where-Object { $_ } | ForEach-Object { [char]$_ })
+    $pn = -join ($id.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ })
+    $pc = -join ($id.ProductCodeID | Where-Object { $_ } | ForEach-Object { [char]$_ })
+    Add-R 'Display' 'Panel' ("{0} {1} {2}" -f $mf, $pn, $pc).Trim() 'INFO' 'ប្រភេទអេក្រង់ (ពិនិត្យចំណុចខូចដោយភ្នែក)'
+}
+$kbd = @(Get-PnpDevice -Class Keyboard -PresentOnly | Where-Object Status -eq 'OK')
+if ($kbd.Count) { Add-R 'Input' 'Keyboard' 'Detected, driver OK' 'PASS' } else { Add-R 'Input' 'Keyboard' 'Not detected' 'FAIL' 'Keyboard មិនដំណើរការ' }
+$tp = @(Get-PnpDevice -Class Mouse -PresentOnly | Where-Object Status -eq 'OK')
+if ($tp.Count) { Add-R 'Input' 'Touchpad / pointing' (($tp | ForEach-Object FriendlyName) -join '; ') 'PASS' } else { Add-R 'Input' 'Touchpad' 'Not detected' 'FAIL' 'Touchpad មិនដំណើរការ' }
+$spk = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object { $_.FriendlyName -match 'Speaker' -and $_.Status -eq 'OK' })
+if ($spk.Count) { Add-R 'Devices' 'Speakers' 'Detected, OK' 'PASS' } else { Add-R 'Devices' 'Speakers' 'Not found' 'WARN' 'រកមិនឃើញឧបករណ៍បំពងសំឡេង' }
+$mic = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object { $_.FriendlyName -match 'Microphone' -and $_.Status -eq 'OK' })
+if ($mic.Count) { Add-R 'Devices' 'Microphone' 'Detected, OK' 'PASS' }
+$usb = @(Get-PnpDevice -Class USB -PresentOnly)
+$usbBad = @($usb | Where-Object { $_.Status -ne 'OK' })
+if ($usbBad.Count -eq 0) { Add-R 'Ports' 'USB controllers' ("{0} devices OK" -f $usb.Count) 'PASS' } else { Add-R 'Ports' 'USB' (($usbBad | ForEach-Object FriendlyName) -join '; ') 'WARN' 'មានរន្ធ/ឧបករណ៍ USB error' }
 $bad = @(Get-PnpDevice -PresentOnly | Where-Object { $_.Status -ne 'OK' -and $_.Status -ne 'Unknown' })
 if ($bad.Count -eq 0) { Add-R 'Devices' 'Driver errors' 'None' 'PASS' 'Driver គ្រប់គ្រាន់' }
 else { Add-R 'Devices' 'Driver errors' (($bad | ForEach-Object FriendlyName) -join '; ') 'WARN' 'មានឧបករណ៍ខ្វះ driver ឬខូច' }
 
 # ---------------------------------------------------------------------
-Step "[5/9] Windows, activation, Excel (please wait ~20 sec)"
+Step "[5/7] Windows, activation, Excel (please wait ~20 sec)"
 $os = Get-CimInstance Win32_OperatingSystem
 $K.Win = $os.Caption -replace 'Microsoft ', ''
 if ($os.Caption -match 'Windows 11') { Add-R 'Windows' 'Version' ("{0} (build {1})" -f $os.Caption, $os.BuildNumber) 'PASS' }
@@ -207,7 +243,7 @@ if ($xl) {
 } else { $K.Excel = 'none'; Add-R 'Excel' 'Excel' 'Not installed' 'WARN' 'មិនទាន់មាន Excel - ស្នើអ្នកលក់ដំឡើង' }
 
 # ---------------------------------------------------------------------
-Step "[6/9] BIOS security (Lenovo)"
+Step "[6/7] BIOS security (Lenovo)"
 $pw = Get-CimInstance -Namespace root\wmi -ClassName Lenovo_BiosPasswordSettings
 if ($pw) {
     if ($pw.PasswordState -eq 0) { Add-R 'BIOS' 'BIOS password' 'None' 'PASS' 'គ្មាន password' }
@@ -217,85 +253,36 @@ $ct = Get-CimInstance -Namespace root\wmi -ClassName Lenovo_BiosSetting | Where-
 if ($ct) { Add-R 'BIOS' 'Anti-theft module' (($ct | ForEach-Object CurrentSetting) -join '; ') 'INFO' }
 
 # ---------------------------------------------------------------------
-Step "[7/9] CPU stress + heat test (60 sec)"
-$ans = Read-Host "   Run 60-second stress test? Plug in the charger first. (Y/N)"
-if ($ans -match '^[Yy]') {
-    $sb = { $end = [DateTime]::UtcNow.AddSeconds(60); $cnt = 0
-            while ([DateTime]::UtcNow -lt $end) { for ($k = 0; $k -lt 20000; $k++) { $x = [math]::Sqrt($k) }; $cnt++ }; $cnt }
-    $jobs = 1..[Environment]::ProcessorCount | ForEach-Object { Start-Job -ScriptBlock $sb }
-    for ($s = 65; $s -gt 0; $s -= 5) { Write-Host "   running... $s sec (touch the keyboard area: it should be warm, not burning)"; Start-Sleep 5 }
-    $score = (($jobs | Wait-Job | Receive-Job) | Measure-Object -Sum).Sum
-    $jobs | Remove-Job -Force
-    Add-R 'CPU' 'Stress test 60s' 'Finished, no shutdown' 'PASS'
-    Add-R 'CPU' 'Benchmark score' $score 'INFO' 'ពិន្ទុខ្ពស់ = លឿន (ប្រៀបធៀបរវាង Laptop ដែលតេស្តដោយ file នេះ)'
-    Ask 'CPU' 'Heat & fan' 'Fan works and laptop NOT too hot?' 'ក្តៅខ្លាំង ឬ fan មានបញ្ហា'
-} else { Add-R 'CPU' 'Stress test' 'Skipped' 'SKIP' }
+Step "[7/7] CPU stress + heat test (60 sec)"
+Write-Host "   Running CPU at 100% for 60 seconds (plug in the charger for best result)..."
+$sb = { $w = @(0, 0, 0, 0, 0, 0); $st = [DateTime]::UtcNow
+        while ($true) { $el = ([DateTime]::UtcNow - $st).TotalSeconds; if ($el -ge 60) { break }
+                        for ($q = 0; $q -lt 20000; $q++) { $x = [math]::Sqrt($q) }; $w[[int][math]::Floor($el / 10)]++ }
+        , $w }
+$jobs = 1..[Environment]::ProcessorCount | ForEach-Object { Start-Job -ScriptBlock $sb }
+$temps = @()
+for ($s = 60; $s -gt 0; $s -= 10) {
+    Write-Host "   ...$s s"; Start-Sleep 10
+    $tz = Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature | ForEach-Object { [math]::Round($_.CurrentTemperature / 10 - 273.15) }
+    if ($tz) { $temps += ($tz | Measure-Object -Maximum).Maximum }
+}
+$win = @(0, 0, 0, 0, 0, 0)
+foreach ($r1 in @($jobs | Wait-Job | Receive-Job)) { for ($q = 0; $q -lt 6; $q++) { $win[$q] += $r1[$q] } }
+$jobs | Remove-Job -Force
+$score = ($win | Measure-Object -Sum).Sum
+Add-R 'CPU' 'Stress test 60s' 'Finished, no shutdown' 'PASS' 'ម៉ាស៊ីនមិនដាច់ពេលធ្វើការខ្លាំង'
+Add-R 'CPU' 'Benchmark score' $score 'INFO' 'ពិន្ទុខ្ពស់ = លឿន (ប្រៀបធៀបរវាង Laptop)'
+if ($win[0] -gt 0) {
+    $ratio = [math]::Round(($win[5] + $win[4]) / ($win[0] + $win[1]) * 100)
+    if ($ratio -ge 85)     { Add-R 'CPU' 'Thermal throttling' "Speed kept $ratio %" 'PASS' 'Fan/កំដៅល្អ' }
+    elseif ($ratio -ge 70) { Add-R 'CPU' 'Thermal throttling' "Speed dropped to $ratio %" 'WARN' 'ល្បឿនធ្លាក់ពេលក្តៅ - គួរសម្អាត fan/ដាក់ thermal paste' }
+    else                   { Add-R 'CPU' 'Thermal throttling' "Speed dropped to $ratio %" 'FAIL' 'ក្តៅខ្លាំង ល្បឿនធ្លាក់ច្រើន - fan ឬ heatsink មានបញ្ហា' }
+}
+if ($temps.Count) {
+    $tmax = ($temps | Measure-Object -Maximum).Maximum
+    if ($tmax -lt 90) { Add-R 'CPU' 'Max temperature' "$tmax C" 'PASS' } else { Add-R 'CPU' 'Max temperature' "$tmax C" 'WARN' 'ក្តៅខ្លាំង' }
+}
 
-# ---------------------------------------------------------------------
-Step "[8/9] Guided manual tests"
-$screenHtml = @'
-<!DOCTYPE html><html><head><meta charset="utf-8"><title>Screen Test</title>
-<style>html,body{margin:0;height:100%;cursor:pointer;font-family:Segoe UI,sans-serif}
-#t{position:fixed;top:40%;width:100%;text-align:center;font-size:26px;color:#888}</style></head>
-<body><div id="t">Click to go full screen. Click / Space = next color. Esc = exit.<br>Look for dead pixels, bright spots, lines or yellow patches.</div>
-<script>
-var c=['#ffffff','#000000','#ff0000','#00ff00','#0000ff','#808080','#ffff00'],i=-1,t=document.getElementById('t');
-function nx(){if(!document.fullscreenElement){document.documentElement.requestFullscreen();}i=(i+1)%c.length;document.body.style.background=c[i];t.style.display='none';}
-document.addEventListener('click',nx);document.addEventListener('keydown',function(e){if(e.code=='Space'||e.code=='ArrowRight'){e.preventDefault();nx();}});
-</script></body></html>
-'@
-$kbHtml = @'
-<!DOCTYPE html><html><head><meta charset="utf-8"><title>Keyboard Test</title>
-<style>body{font-family:Segoe UI,sans-serif;background:#1e1e1e;color:#eee;padding:16px}
-.r{display:flex;flex-wrap:wrap;margin:4px 0}.k{min-width:44px;padding:8px 6px;margin:2px;border:1px solid #555;border-radius:6px;text-align:center;font-size:13px;background:#333}
-.k.on{background:#2e9e44;border-color:#5f5}#s{font-size:20px;margin:10px 0}</style></head><body>
-<h2>Keyboard Test</h2><div>Press every key. Keys turn GREEN when they work. (Win and Fn keys may not show - test Fn+Space for backlight.)</div>
-<div id="s"></div><div id="kb"></div>
-<script>
-var rows=[
-'Escape F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 Home End Insert Delete',
-'Backquote Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 Digit0 Minus Equal Backspace',
-'Tab KeyQ KeyW KeyE KeyR KeyT KeyY KeyU KeyI KeyO KeyP BracketLeft BracketRight Backslash',
-'CapsLock KeyA KeyS KeyD KeyF KeyG KeyH KeyJ KeyK KeyL Semicolon Quote Enter',
-'ShiftLeft KeyZ KeyX KeyC KeyV KeyB KeyN KeyM Comma Period Slash ShiftRight',
-'ControlLeft AltLeft Space AltRight ControlRight PrintScreen PageUp PageDown ArrowLeft ArrowUp ArrowDown ArrowRight',
-'NumLock NumpadDivide NumpadMultiply NumpadSubtract Numpad7 Numpad8 Numpad9 NumpadAdd Numpad4 Numpad5 Numpad6 Numpad1 Numpad2 Numpad3 NumpadEnter Numpad0 NumpadDecimal'];
-var kb=document.getElementById('kb'),total=0,done={};
-rows.forEach(function(r){var d=document.createElement('div');d.className='r';r.split(' ').forEach(function(c){var k=document.createElement('div');k.className='k';k.id=c;k.textContent=c.replace(/^(Key|Digit)/,'').replace('Numpad','Num ');d.appendChild(k);total++;});kb.appendChild(d);});
-function up(){document.getElementById('s').textContent='Working keys: '+Object.keys(done).length+' / '+total+' (numpad keys only if laptop has numpad; Num Lock ON)';}
-function hit(e){e.preventDefault();var k=document.getElementById(e.code);if(k){k.className='k on';done[e.code]=1;up();}}
-document.addEventListener('keydown',hit);document.addEventListener('keyup',hit);up();
-</script></body></html>
-'@
-$screenHtml | Out-File -FilePath "$out\screen_test.html" -Encoding UTF8
-$kbHtml     | Out-File -FilePath "$out\keyboard_test.html" -Encoding UTF8
-
-Write-Host "   Opening SCREEN test in browser..." -ForegroundColor Yellow
-Start-Process "$out\screen_test.html"
-Ask 'Display' 'Screen test' 'Screen OK? (no dead pixels, lines, spots)' 'អេក្រង់មានចំណុចខូច/ស្នាម'
-
-Write-Host "   Opening KEYBOARD test in browser..." -ForegroundColor Yellow
-Start-Process "$out\keyboard_test.html"
-Ask 'Input' 'Keyboard' 'All keys turned green?' 'Keyboard មានគ្រាប់ខូច'
-Ask 'Input' 'Keyboard backlight' 'Keyboard light works? (press Fn + Space)' 'គ្មានភ្លើង Keyboard - ខុសពី Quote'
-Ask 'Input' 'Touchpad & TrackPoint' 'Touchpad, red TrackPoint and click buttons work?' 'Touchpad/ប៊ូតុងខូច'
-
-Write-Host "   Playing a sound..." -ForegroundColor Yellow
-try { (New-Object Media.SoundPlayer "$env:windir\Media\tada.wav").PlaySync() } catch {}
-[console]::Beep(800, 400); [console]::Beep(1200, 400)
-Ask 'Devices' 'Speakers' 'Did you hear sound clearly from both speakers?' 'ឧបករណ៍បំពងសំឡេងខូច'
-
-Write-Host "   Opening CAMERA app..." -ForegroundColor Yellow
-Start-Process 'microsoft.windows.camera:'
-Ask 'Devices' 'Webcam test' 'Camera shows a clear picture?' 'កាមេរ៉ាខូច'
-
-Write-Host "   Now plug a USB stick/mouse into EVERY USB port, test HDMI, headphone jack and charger." -ForegroundColor Yellow
-Ask 'Ports' 'USB / HDMI / audio / charging' 'All ports work?' 'មានរន្ធខូច'
-
-# ---------------------------------------------------------------------
-Step "[9/9] Body condition"
-Ask 'Body' 'Hinges' 'Screen hinges firm (not loose, no noise)?' 'Hinge រលុង/ខូច'
-Ask 'Body' 'Case' 'No cracks, missing screws, swollen battery (bottom not bulging)?' 'តួខូច ឬថ្មប៉ោង'
 
 }
 
@@ -305,30 +292,13 @@ Ask 'Body' 'Case' 'No cracks, missing screws, swollen battery (bottom not bulgin
 if ($doExcel) {
     Step "[EXCEL] Big-data test in real Microsoft Excel"
     Write-Host "   Excel limit: 1,048,576 rows x 16,384 columns per sheet." -ForegroundColor DarkGray
-    Write-Host "   SAVE and CLOSE your own Excel files first." -ForegroundColor Yellow
-    Write-Host "   [1] Light    100,000 rows x 20 cols  (2 M cells)"
-    Write-Host "   [2] Office   500,000 rows x 20 cols  (10 M cells)"
-    Write-Host "   [3] Heavy  1,048,576 rows x 20 cols  (21 M cells - max rows)"
-    Write-Host "   [4] Extreme 1,048,576 rows x 50 cols (52 M cells - needs 16GB+)"
-    Write-Host "   [5] Custom"
-    $lv = Read-Host "   Choose level (1-5, Enter = 2)"
-    switch ($lv) {
-        '1' { $xr = 100000;  $xc = 20 }
-        '3' { $xr = 1048576; $xc = 20 }
-        '4' { $xr = 1048576; $xc = 50 }
-        '5' { $xr = [int](Read-Host "   Rows (max 1048576)"); $xc = [int](Read-Host "   Columns (max 16384)") }
-        default { $xr = 500000; $xc = 20 }
+    if (-not (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\excel.exe')) {
+        Add-R 'Excel Test' 'Excel' 'Not installed' 'SKIP' 'មិនមាន Excel - រំលង'; $doExcel = $false
     }
-    if ($xr -gt 1048576) { Write-Host "   Rows capped to 1,048,576 (Excel limit). Use the Big-Data test for more." -ForegroundColor Yellow; $xr = 1048576 }
-    if ($xr -lt 1000) { $xr = 1000 }
-    if ($xc -gt 16000) { $xc = 16000 }
-    if ($xc -lt 2) { $xc = 2 }
+    $xr = 1048576
+    $xc = [int][math]::Max(5, [math]::Min(50, [math]::Floor($K.RAM * 2.0e6 / $xr)))
     $cells = [double]$xr * $xc
-    $maxCells = $K.RAM * 4e6
-    if ($cells -gt $maxCells) {
-        Write-Host ("   WARNING: {0:N0} cells is too much for {1} GB RAM. Excel may freeze." -f $cells, $K.RAM) -ForegroundColor Red
-        if ((Read-Host "   Continue anyway? (Y/N)") -notmatch '^[Yy]') { $doExcel = $false }
-    }
+    Write-Host ("   Auto size for {0} GB RAM: {1:N0} rows x {2} columns" -f $K.RAM, $xr, $xc)
 }
 if ($doExcel) {
     $label = "{0:N0} x {1} ({2:N0} M cells)" -f $xr, $xc, ($cells / 1e6)
@@ -415,49 +385,55 @@ if ($doExcel) {
 #  BIG-DATA ENGINE TEST (1.5M+ rows, like Power Query / Power BI)
 # =====================================================================
 if ($doBig) {
-    Step "[BIG DATA] 1,500,000-row engine test (Power Query / Power BI style)"
-    $br = Read-Host "   Rows (Enter = 1500000)"; if (-not $br) { $br = 1500000 }; $br = [int]$br
-    $bc = Read-Host "   Columns (Enter = 16)";   if (-not $bc) { $bc = 16 };      $bc = [int]$bc
-    $limit = $K.RAM * 1e9 * 0.4 / 8
-    if (($br * [double]$bc) -gt $limit) { $bc = [int][math]::Max(1, [math]::Floor($limit / $br)); Write-Host "   Columns reduced to $bc to fit RAM." -ForegroundColor Yellow }
-    if (-not ('LcBig' -as [type])) {
+    $br = 1100000; $bc = 16000; $budget = 120
+    Step ("[BIG DATA] {0:N0} rows x {1:N0} columns ({2:N1} billion values) - streaming engine test" -f $br, $bc, ($br * [double]$bc / 1e9))
+    if (-not ('LcBig2' -as [type])) {
     Add-Type -TypeDefinition @'
-using System; using System.Diagnostics; using System.Threading.Tasks;
-public static class LcBig {
-    public static double[] Run(int rows, int cols) {
+using System; using System.Diagnostics; using System.Threading; using System.Threading.Tasks; using System.Collections.Generic;
+public static class LcBig2 {
+    public static double[] Run(int rows, int cols, double budget) {
         var sw = Stopwatch.StartNew();
-        double[][] d = new double[cols][];
-        Parallel.For(0, cols, c => { var r = new Random(c + 7); var a = new double[rows]; for (int i = 0; i < rows; i++) a[i] = r.Next(1, 1000000); d[c] = a; });
-        double tGen = sw.Elapsed.TotalSeconds; sw.Restart();
-        var keys = (double[])d[1].Clone(); var idx = new int[rows]; for (int i = 0; i < rows; i++) idx[i] = i;
-        Array.Sort(keys, idx);
+        var key = new int[rows]; var rnd = new Random(1);
+        for (int i = 0; i < rows; i++) key[i] = rnd.Next(1, 1000000);
+        var k2 = (int[])key.Clone(); var idx = new int[rows]; for (int i = 0; i < rows; i++) idx[i] = i;
+        Array.Sort(k2, idx);
         double tSort = sw.Elapsed.TotalSeconds; sw.Restart();
-        var sums = new double[1000];
-        for (int i = 0; i < rows; i++) { double s = 0; for (int c = 0; c < cols; c++) s += d[c][i]; sums[(int)(d[0][i] % 1000)] += s; }
-        double tAgg = sw.Elapsed.TotalSeconds; sw.Restart();
-        var map = new System.Collections.Generic.Dictionary<double, int>(rows);
-        for (int i = 0; i < rows; i++) map[d[0][i]] = i;
-        int hit = 0; for (int i = 0; i < rows; i++) { int v; if (map.TryGetValue(d[1][i], out v)) hit++; }
-        double tJoin = sw.Elapsed.TotalSeconds;
-        return new double[] { tGen, tSort, tAgg, tJoin };
+        var map = new Dictionary<int, int>(rows); for (int i = 0; i < rows; i++) map[key[i]] = i;
+        int hit = 0; var r2 = new Random(2); for (int i = 0; i < rows; i++) { int v; if (map.TryGetValue(r2.Next(1, 1000000), out v)) hit++; }
+        double tJoin = sw.Elapsed.TotalSeconds; sw.Restart();
+        var total = new double[1000]; object lk = new object(); int done = 0;
+        var po = new ParallelOptions(); po.MaxDegreeOfParallelism = Environment.ProcessorCount;
+        Parallel.For(0, cols, po, () => new double[1000], (c, state, local) => {
+            if (sw.Elapsed.TotalSeconds > budget) { state.Stop(); return local; }
+            uint x = (uint)(c * 2654435761L + 12345L) | 1u;
+            for (int i = 0; i < rows; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; local[key[i] % 1000] += (x % 1000000u); }
+            Interlocked.Increment(ref done);
+            return local;
+        }, local => { lock (lk) { for (int g = 0; g < 1000; g++) total[g] += local[g]; } });
+        double tAgg = sw.Elapsed.TotalSeconds;
+        return new double[] { tSort, tJoin, tAgg, done };
     }
 }
 '@
     }
     try {
-        Write-Host ("   Processing {0:N0} rows x {1} columns..." -f $br, $bc)
-        $res = [LcBig]::Run($br, $bc)
-        $names = 'Load data', 'Sort', 'Group & SUM', 'Merge / lookup'
-        for ($i = 0; $i -lt 4; $i++) { Add-R 'Big Data' $names[$i] ("{0:N2} s" -f $res[$i]) }
-        $bt = ($res | Measure-Object -Sum).Sum
-        $bpm = $bt / ($br * $bc / 1e6)
-        if ($bpm -le 0.25)    { $bs = 'PASS'; $K.BigRate = '🟢 លឿន' }
-        elseif ($bpm -le 0.8) { $bs = 'WARN'; $K.BigRate = '🟠 មធ្យម' }
-        else                  { $bs = 'FAIL'; $K.BigRate = '🔴 យឺត' }
-        Add-R 'Big Data' ("TOTAL {0:N0} x {1}" -f $br, $bc) ("{0:N1} s" -f $bt) $bs ($K.BigRate + ' - សម្រាប់ Power Query / Power BI / data > 1M rows')
-        $K.BigLine = "🧮 Big Data {0:N0} x {1}: {2} - {3:N1}s" -f $br, $bc, $K.BigRate, $bt
+        Write-Host "   Sort + lookup + group/SUM across all columns (max $budget s)..."
+        $res = [LcBig2]::Run($br, $bc, $budget)
+        $colsDone = [int]$res[3]
+        $vals = [double]$br * $colsDone
+        $mps = $vals / [math]::Max($res[2], 0.001) / 1e6
+        $fullSec = [double]$br * $bc / ($mps * 1e6)
+        Add-R 'Big Data' ("Sort {0:N0} rows" -f $br) ("{0:N2} s" -f $res[0])
+        Add-R 'Big Data' ("Merge / lookup {0:N0} rows" -f $br) ("{0:N2} s" -f $res[1])
+        Add-R 'Big Data' 'Group & SUM' ("{0:N0} of {1:N0} columns in {2:N0} s" -f $colsDone, $bc, $res[2])
+        if ($mps -ge 1200)    { $bst = 'PASS'; $K.BigRate = '🟢 លឿន' }
+        elseif ($mps -ge 500) { $bst = 'WARN'; $K.BigRate = '🟠 មធ្យម' }
+        else                  { $bst = 'FAIL'; $K.BigRate = '🔴 យឺត' }
+        $estTxt = if ($colsDone -ge $bc) { "done in {0:N0} s" -f $res[2] } else { "full data ~{0:N0} min" -f ($fullSec / 60) }
+        Add-R 'Big Data' 'Speed' ("{0:N0} million values/s - {1}" -f $mps, $estTxt) $bst ($K.BigRate + ' - Power Query / Power BI / data > 1M rows')
+        $K.BigLine = "🧮 Big Data {0:N0} x {1:N0}: {2} - {3:N0} M values/s ({4})" -f $br, $bc, $K.BigRate, $mps, $estTxt
     } catch {
-        Add-R 'Big Data' 'Engine test' ("Error: " + $_.Exception.Message) 'FAIL' 'អស់ RAM'
+        Add-R 'Big Data' 'Engine test' ("Error: " + $_.Exception.Message) 'FAIL' 'អស់ RAM / Error'
         $K.BigLine = "🧮 Big Data: 🔴 Error"
     }
 }
@@ -568,7 +544,7 @@ if ($fails.Count -gt 0)     { $verdict = '🔴 មានបញ្ហា - កុ
 elseif ($warns.Count -gt 0) { $verdict = '🟠 អាចទិញបាន - តែមានចំណុចត្រូវពិនិត្យ'; $vc = '#ef6c00' }
 else                        { $verdict = '🟢 ល្អ - អាចទិញបាន'; $vc = '#2e7d32' }
 
-$kh = @{ 'Excel Test'='Excel test'; 'Big Data'='Big data'; Graphics='GPU'; Performance='ល្បឿន'; 'Use case'='Use case'; System='ព័ត៌មាន'; CPU='CPU'; RAM='RAM'; Battery='ថ្ម'; Storage='SSD'; Display='អេក្រង់'; Network='Wi-Fi/Bluetooth';
+$kh = @{ Input='Keyboard/Touchpad'; Ports='USB'; 'Excel Test'='Excel test'; 'Big Data'='Big data'; Graphics='GPU'; Performance='ល្បឿន'; 'Use case'='Use case'; System='ព័ត៌មាន'; CPU='CPU'; RAM='RAM'; Battery='ថ្ម'; Storage='SSD'; Display='អេក្រង់'; Network='Wi-Fi/Bluetooth';
          Devices='កាមេរ៉ា/សំឡេង'; Windows='Windows'; Excel='Excel'; BIOS='BIOS'; Input='Keyboard/Touchpad'; Ports='រន្ធ USB/HDMI'; Body='តួម៉ាស៊ីន' }
 $goodCats = @()
 foreach ($g in ($R | Group-Object Cat)) {
@@ -607,6 +583,7 @@ if ($goodCats.Count) { $L.Add('✅ ល្អ: ' + ($goodCats -join ', ')) }
 if ($warns.Count) { $L.Add('⚠️ គួរពិនិត្យ:'); foreach ($x in $warns) { $L.Add("  • $($x.Item): $($x.Note)") } }
 if ($fails.Count) { $L.Add('❌ បញ្ហា:');     foreach ($x in $fails) { $L.Add("  • $($x.Item): $($x.Note)") } }
 if ($skips.Count) { $L.Add('⏭ មិនទាន់តេស្ត: ' + (($skips | ForEach-Object Item) -join ', ')) }
+if ($doBuy) { $L.Add('👁 ពិនិត្យដោយភ្នែក: អេក្រង់ (ចំណុចខូច), គ្រាប់ Keyboard, Hinge, តួ, ថ្មប៉ោង') }
 $L.Add('')
 $L.Add("📊 Excel (spec): $xlFit")
 if ($K.XlLine)  { $L.Add($K.XlLine) }
@@ -666,7 +643,7 @@ if ($TelegramBotToken) {
                 Write-Host "   Telegram chat found: $tgName  (chat id: $TelegramChatId)" -ForegroundColor Green
                 Write-Host "   Tip: add this line to your Gist to always send here:  `$TelegramChatId = '$TelegramChatId'" -ForegroundColor Green
             }
-            else { Read-Host "   Telegram: in your group send /start@YourBot (or message the bot), then press Enter" | Out-Null }
+            else { Write-Host "   Telegram: no chat found - send /start@YourBot in your group, then run again." -ForegroundColor Yellow; break }
         }
     }
     if ($TelegramChatId) {
@@ -681,10 +658,6 @@ if ($TelegramBotToken) {
     } else { Write-Host "Telegram: no chat found - not sent." -ForegroundColor Yellow }
 }
 
-if ($K.Serial) {
-    $w = Read-Host "Open Lenovo warranty page to check original spec? (Y/N)"
-    if ($w -match '^[Yy]') { Set-Clipboard -Value $K.Serial; Start-Process 'https://pcsupport.lenovo.com/warrantylookup'; Write-Host "Serial copied - paste it on the page." }
-}
 Write-Host ""
 Write-Host "DONE. Report folder: $out" -ForegroundColor Green
 Write-Host "Khmer summary is in SUMMARY.txt (and copied to clipboard - paste into Claude/Telegram)." -ForegroundColor Green

@@ -23,18 +23,22 @@ Without internet, run `Laptop_Check_Pro.bat` from a USB stick.
 
 ## Test modes / ជម្រើសតេស្ត
 
+The whole test runs automatically: nobody has to answer questions while it runs. If no mode is chosen within 10 seconds, it starts **[2] PRO**.
+
 | Mode | What runs |
 |---|---|
-| 1 Buy check | The full 9-step inspection |
-| 2 PRO | Buy check + Excel big-data test + 1.5M-row engine test + design/video/gaming profile |
-| 3 Excel | Real Excel test (up to 1,048,576 rows) + 1.5M-row Power Query-style test |
-| 4 Performance | GPU class, SSD/RAM speed (WinSAT), and ratings for each kind of work |
+| 1 Buy check | Automatic hardware inspection (battery + charger, SSD, devices, Windows, BIOS, 60 s stress + throttling + temperature) |
+| 2 PRO | Buy check + Excel + Big Data + design/video/gaming profile |
+| 3 Excel | Real Excel test + Big Data |
+| 4 Performance | GPU class, SSD/RAM speed, ratings for each kind of work |
 
-**Excel test levels:** 100k×20 · 500k×20 · 1,048,576×20 · 1,048,576×50 · custom.
-Each level times generating the data, pasting values, a SUM on every row, VLOOKUP ×5000, sort, filter and saving as .xlsx, and measures how much RAM Excel uses.
-Excel's limit is 1,048,576 rows × 16,384 columns. Use the Big-Data test for more rows than that.
+To pick the mode ahead of time, set it before the command: `$Mode=1; irm https://tinyurl.com/sovcheck | iex`
 
-**Performance profile:** rates the laptop for Office, Photo, Graphic design, Video 1080p/4K, 3D/CAD, IT/Dev, light games, AAA games and streaming (🟢 smooth / 🟠 works with lower settings / 🔴 not recommended).
+**Excel test:** uses 1,048,576 rows (the Excel maximum). The number of columns is chosen automatically to fit the RAM. It measures how long it takes to generate the data, paste values, run SUM, run VLOOKUP, sort, filter and save, and how much RAM Excel uses.
+
+**Big Data:** 1,100,000 rows × 16,000 columns (17.6 billion values), streamed the way Power Query or Power BI process data (sort, lookup, group and SUM), with a 120-second limit.
+
+You still need to look at the screen, keyboard keys, hinges and case yourself. The report reminds you to.
 
 ## What it checks / អ្វីដែលវាពិនិត្យ
 
