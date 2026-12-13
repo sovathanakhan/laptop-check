@@ -363,9 +363,21 @@ if ($TelegramBotToken) {
     if (-not $TelegramChatId) {
         for ($try = 0; $try -lt 3 -and -not $TelegramChatId; $try++) {
             $u = Invoke-RestMethod "$api/getUpdates"
-            $last = @($u.result | Where-Object { $_.message }) | Select-Object -Last 1
-            if ($last) { $TelegramChatId = $last.message.chat.id }
-            else { Read-Host "   Telegram: open your bot, send it any message (e.g. hi), then press Enter" | Out-Null }
+            $chats = @()
+            foreach ($x in @($u.result)) {
+                if ($x.message)        { $chats += $x.message.chat }
+                if ($x.my_chat_member) { $chats += $x.my_chat_member.chat }
+                if ($x.channel_post)   { $chats += $x.channel_post.chat }
+            }
+            $grp  = @($chats | Where-Object { $_.type -in 'group', 'supergroup', 'channel' }) | Select-Object -Last 1
+            $pick = if ($grp) { $grp } else { @($chats) | Select-Object -Last 1 }
+            if ($pick) {
+                $TelegramChatId = $pick.id
+                $tgName = if ($pick.title) { $pick.title } else { $pick.first_name }
+                Write-Host "   Telegram chat found: $tgName  (chat id: $TelegramChatId)" -ForegroundColor Green
+                Write-Host "   Tip: add this line to your Gist to always send here:  `$TelegramChatId = '$TelegramChatId'" -ForegroundColor Green
+            }
+            else { Read-Host "   Telegram: in your group send /start@YourBot (or message the bot), then press Enter" | Out-Null }
         }
     }
     if ($TelegramChatId) {
