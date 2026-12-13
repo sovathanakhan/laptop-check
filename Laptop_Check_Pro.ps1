@@ -37,7 +37,19 @@ Write-Host "            LAPTOP CHECK PRO" -ForegroundColor Green
 Write-Host "==============================================" -ForegroundColor Green
 Write-Host "Report folder: $out"
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $isAdmin) { Write-Host "WARNING: not Administrator - SSD/BIOS checks may be limited." -ForegroundColor Yellow }
+if (-not $isAdmin) { Write-Host "WARNING: not Administrator - SSD/BIOS/speed checks may be limited." -ForegroundColor Yellow }
+
+Write-Host ""
+Write-Host "Choose test mode:" -ForegroundColor Cyan
+Write-Host "  [1] Buy check - full 9-step inspection (default)"
+Write-Host "  [2] PRO - buy check + Excel big-data + 1.5M-row test + design/video/gaming profile"
+Write-Host "  [3] Excel big-data test + 1.5M-row test only"
+Write-Host "  [4] Performance profile only (design / video / gaming / IT)"
+$mode = Read-Host "Mode (1-4, Enter = 1)"
+$doBuy   = $mode -notin '3', '4'
+$doExcel = $mode -in '2', '3'
+$doBig   = $mode -in '2', '3'
+$doPerf  = $mode -in '2', '4'
 
 # ---------------------------------------------------------------------
 Step "[1/9] Spec check: model, CPU, RAM"
@@ -53,7 +65,7 @@ Add-R 'System' 'BIOS version' ("{0}  ({1})" -f $bios.SMBIOSBIOSVersion, $bios.Re
 
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $cpuName = ($cpu.Name -replace '\s+', ' ').Trim()
-$K.CPU = ($cpuName -replace '\(R\)|\(TM\)|CPU|@.*|\d+th Gen ','' -replace '\s+',' ').Trim(); $K.Cores = $cpu.NumberOfCores
+$K.CPU = ($cpuName -replace '\(R\)|\(TM\)|CPU|@.*|\d+th Gen ','' -replace '\s+',' ').Trim(); $K.Cores = $cpu.NumberOfCores; $K.Threads = $cpu.NumberOfLogicalProcessors
 if ($cpu.NumberOfCores -ge 4) { Add-R 'CPU' 'Processor' $cpuName 'PASS' 'គ្រប់គ្រាន់សម្រាប់ Excel' }
 else { Add-R 'CPU' 'Processor' $cpuName 'WARN' 'តិចជាង 4 core - យឺតសម្រាប់ Excel ធំ' }
 Add-R 'CPU' 'Cores / Threads' ("{0} / {1}" -f $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors)
@@ -69,6 +81,7 @@ foreach ($m in $mods) {
     Add-R 'RAM' "Module $i ($($m.DeviceLocator))" ("{0} GB, {1} MHz, {2}" -f (GB $m.Capacity), $m.ConfiguredClockSpeed, "$($m.Manufacturer)".Trim())
 }
 
+if ($doBuy) {
 # ---------------------------------------------------------------------
 Step "[2/9] Battery report"
 $xmlPath = Join-Path $out 'battery.xml'
@@ -274,6 +287,267 @@ Step "[9/9] Body condition"
 Ask 'Body' 'Hinges' 'Screen hinges firm (not loose, no noise)?' 'Hinge រលុង/ខូច'
 Ask 'Body' 'Case' 'No cracks, missing screws, swollen battery (bottom not bulging)?' 'តួខូច ឬថ្មប៉ោង'
 
+}
+
+# =====================================================================
+#  EXCEL BIG-DATA TEST (real Excel, via COM automation)
+# =====================================================================
+if ($doExcel) {
+    Step "[EXCEL] Big-data test in real Microsoft Excel"
+    Write-Host "   Excel limit: 1,048,576 rows x 16,384 columns per sheet." -ForegroundColor DarkGray
+    Write-Host "   SAVE and CLOSE your own Excel files first." -ForegroundColor Yellow
+    Write-Host "   [1] Light    100,000 rows x 20 cols  (2 M cells)"
+    Write-Host "   [2] Office   500,000 rows x 20 cols  (10 M cells)"
+    Write-Host "   [3] Heavy  1,048,576 rows x 20 cols  (21 M cells - max rows)"
+    Write-Host "   [4] Extreme 1,048,576 rows x 50 cols (52 M cells - needs 16GB+)"
+    Write-Host "   [5] Custom"
+    $lv = Read-Host "   Choose level (1-5, Enter = 2)"
+    switch ($lv) {
+        '1' { $xr = 100000;  $xc = 20 }
+        '3' { $xr = 1048576; $xc = 20 }
+        '4' { $xr = 1048576; $xc = 50 }
+        '5' { $xr = [int](Read-Host "   Rows (max 1048576)"); $xc = [int](Read-Host "   Columns (max 16384)") }
+        default { $xr = 500000; $xc = 20 }
+    }
+    if ($xr -gt 1048576) { Write-Host "   Rows capped to 1,048,576 (Excel limit). Use the Big-Data test for more." -ForegroundColor Yellow; $xr = 1048576 }
+    if ($xr -lt 1000) { $xr = 1000 }
+    if ($xc -gt 16000) { $xc = 16000 }
+    if ($xc -lt 2) { $xc = 2 }
+    $cells = [double]$xr * $xc
+    $maxCells = $K.RAM * 4e6
+    if ($cells -gt $maxCells) {
+        Write-Host ("   WARNING: {0:N0} cells is too much for {1} GB RAM. Excel may freeze." -f $cells, $K.RAM) -ForegroundColor Red
+        if ((Read-Host "   Continue anyway? (Y/N)") -notmatch '^[Yy]') { $doExcel = $false }
+    }
+}
+if ($doExcel) {
+    $label = "{0:N0} x {1} ({2:N0} M cells)" -f $xr, $xc, ($cells / 1e6)
+    $before = @(Get-Process EXCEL -ErrorAction SilentlyContinue | ForEach-Object Id)
+    $xl = $null; $wb = $null; $xlPid = $null
+    $T = [ordered]@{}
+    try {
+        $xl = New-Object -ComObject Excel.Application
+        $xlPid = @(Get-Process EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object Id) | Select-Object -First 1
+        $xl.Visible = $false; $xl.DisplayAlerts = $false; $xl.ScreenUpdating = $false
+        $wb = $xl.Workbooks.Add(); $ws = $wb.Worksheets.Item(1)
+        $xl.Calculation = -4135   # manual
+        $xl.CalculateBeforeSave = $false
+        $data = $ws.Range($ws.Cells.Item(1, 1), $ws.Cells.Item($xr, $xc))
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+
+        Write-Host "   1/7 Generating $label random numbers..."
+        $data.Formula = '=RANDBETWEEN(1,1000000)'; $xl.Calculate()
+        $T['Generate data'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+
+        Write-Host "   2/7 Converting formulas to values (copy / paste values)..."
+        [void]$data.Copy(); [void]$data.PasteSpecial(-4163); $xl.CutCopyMode = $false
+        $T['Paste values'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+
+        Write-Host "   3/7 SUM formula on every row..."
+        $ws.Range($ws.Cells.Item(1, $xc + 1), $ws.Cells.Item($xr, $xc + 1)).FormulaR1C1 = "=SUM(RC1:RC$xc)"
+        $xl.Calculate()
+        $T['SUM every row'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+
+        Write-Host "   4/7 VLOOKUP 5,000 lookups across all rows..."
+        $lk = [math]::Min(5000, $xr)
+        $ws.Range($ws.Cells.Item(1, $xc + 2), $ws.Cells.Item($lk, $xc + 2)).FormulaR1C1 = "=VLOOKUP(RC2,R1C1:R${xr}C2,2,FALSE)"
+        $xl.Calculate()
+        $T['VLOOKUP x5000'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+
+        Write-Host "   5/7 Sorting all rows..."
+        $xl.Calculation = -4135
+        [void]$data.Sort($ws.Range('B1'), 1, [Type]::Missing, [Type]::Missing, 1, [Type]::Missing, 1, 2)
+        $T['Sort'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+
+        Write-Host "   6/7 Filter (AutoFilter > 500000)..."
+        [void]$data.AutoFilter(2, '>500000'); $ws.AutoFilterMode = $false
+        $T['Filter'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
+
+        Write-Host "   7/7 Saving .xlsx..."
+        $tmpX = Join-Path $env:TEMP "lc_excel_test_$stamp.xlsx"
+        $wb.SaveAs($tmpX, 51)
+        $T['Save .xlsx'] = $sw.Elapsed.TotalSeconds
+        $fileMB = [math]::Round((Get-Item $tmpX).Length / 1MB, 1)
+
+        $peakGB = $null
+        if ($xlPid) { $p = Get-Process -Id $xlPid; $p.Refresh(); $peakGB = [math]::Round($p.PeakWorkingSet64 / 1GB, 2) }
+        $total = ($T.Values | Measure-Object -Sum).Sum
+        $spm = $total / ($cells / 1e6)
+
+        foreach ($k in $T.Keys) { Add-R 'Excel Test' $k ("{0:N1} s" -f $T[$k]) }
+        Add-R 'Excel Test' 'File size' "$fileMB MB"
+        if ($peakGB) {
+            $memPct = $peakGB / $K.RAM * 100
+            if ($memPct -lt 60) { Add-R 'Excel Test' 'Excel RAM used' "$peakGB GB" 'PASS' 'RAM គ្រប់គ្រាន់' }
+            else { Add-R 'Excel Test' 'Excel RAM used' "$peakGB GB" 'WARN' 'RAM ជិតពេញ - គួរបន្ថែម RAM' }
+        }
+        if ($spm -le 4)      { $xst = 'PASS'; $K.XlRate = '🟢 លឿន រលូន' }
+        elseif ($spm -le 10) { $xst = 'WARN'; $K.XlRate = '🟠 ប្រើបាន តែយឺតបន្តិច' }
+        else                 { $xst = 'FAIL'; $K.XlRate = '🔴 យឺតខ្លាំង' }
+        Add-R 'Excel Test' "TOTAL $label" ("{0:N0} s  ({1:N1} s per million cells)" -f $total, $spm) $xst $K.XlRate
+        $K.XlLine = "📊 Excel $label`: $($K.XlRate) - {0:N0}s, RAM {1}GB" -f $total, $peakGB
+        Remove-Item $tmpX -Force
+    }
+    catch {
+        Add-R 'Excel Test' "Excel $label" ("Error: " + $_.Exception.Message) 'FAIL' 'Excel គាំង ឬអស់ RAM / ឬមិនមាន Excel'
+        $K.XlLine = "📊 Excel $label`: 🔴 មិនអាចដំណើរការ ($($_.Exception.Message))"
+    }
+    finally {
+        if ($wb) { try { $wb.Close($false) } catch {} }
+        if ($xl) { try { $xl.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($xl) }
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+        Start-Sleep 3
+        if ($xlPid -and (Get-Process -Id $xlPid -ErrorAction SilentlyContinue)) { Stop-Process -Id $xlPid -Force }
+    }
+}
+
+# =====================================================================
+#  BIG-DATA ENGINE TEST (1.5M+ rows, like Power Query / Power BI)
+# =====================================================================
+if ($doBig) {
+    Step "[BIG DATA] 1,500,000-row engine test (Power Query / Power BI style)"
+    $br = Read-Host "   Rows (Enter = 1500000)"; if (-not $br) { $br = 1500000 }; $br = [int]$br
+    $bc = Read-Host "   Columns (Enter = 16)";   if (-not $bc) { $bc = 16 };      $bc = [int]$bc
+    $limit = $K.RAM * 1e9 * 0.4 / 8
+    if (($br * [double]$bc) -gt $limit) { $bc = [int][math]::Max(1, [math]::Floor($limit / $br)); Write-Host "   Columns reduced to $bc to fit RAM." -ForegroundColor Yellow }
+    if (-not ('LcBig' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System; using System.Diagnostics; using System.Threading.Tasks;
+public static class LcBig {
+    public static double[] Run(int rows, int cols) {
+        var sw = Stopwatch.StartNew();
+        double[][] d = new double[cols][];
+        Parallel.For(0, cols, c => { var r = new Random(c + 7); var a = new double[rows]; for (int i = 0; i < rows; i++) a[i] = r.Next(1, 1000000); d[c] = a; });
+        double tGen = sw.Elapsed.TotalSeconds; sw.Restart();
+        var keys = (double[])d[1].Clone(); var idx = new int[rows]; for (int i = 0; i < rows; i++) idx[i] = i;
+        Array.Sort(keys, idx);
+        double tSort = sw.Elapsed.TotalSeconds; sw.Restart();
+        var sums = new double[1000];
+        for (int i = 0; i < rows; i++) { double s = 0; for (int c = 0; c < cols; c++) s += d[c][i]; sums[(int)(d[0][i] % 1000)] += s; }
+        double tAgg = sw.Elapsed.TotalSeconds; sw.Restart();
+        var map = new System.Collections.Generic.Dictionary<double, int>(rows);
+        for (int i = 0; i < rows; i++) map[d[0][i]] = i;
+        int hit = 0; for (int i = 0; i < rows; i++) { int v; if (map.TryGetValue(d[1][i], out v)) hit++; }
+        double tJoin = sw.Elapsed.TotalSeconds;
+        return new double[] { tGen, tSort, tAgg, tJoin };
+    }
+}
+'@
+    }
+    try {
+        Write-Host ("   Processing {0:N0} rows x {1} columns..." -f $br, $bc)
+        $res = [LcBig]::Run($br, $bc)
+        $names = 'Load data', 'Sort', 'Group & SUM', 'Merge / lookup'
+        for ($i = 0; $i -lt 4; $i++) { Add-R 'Big Data' $names[$i] ("{0:N2} s" -f $res[$i]) }
+        $bt = ($res | Measure-Object -Sum).Sum
+        $bpm = $bt / ($br * $bc / 1e6)
+        if ($bpm -le 0.25)    { $bs = 'PASS'; $K.BigRate = '🟢 លឿន' }
+        elseif ($bpm -le 0.8) { $bs = 'WARN'; $K.BigRate = '🟠 មធ្យម' }
+        else                  { $bs = 'FAIL'; $K.BigRate = '🔴 យឺត' }
+        Add-R 'Big Data' ("TOTAL {0:N0} x {1}" -f $br, $bc) ("{0:N1} s" -f $bt) $bs ($K.BigRate + ' - សម្រាប់ Power Query / Power BI / data > 1M rows')
+        $K.BigLine = "🧮 Big Data {0:N0} x {1}: {2} - {3:N1}s" -f $br, $bc, $K.BigRate, $bt
+    } catch {
+        Add-R 'Big Data' 'Engine test' ("Error: " + $_.Exception.Message) 'FAIL' 'អស់ RAM'
+        $K.BigLine = "🧮 Big Data: 🔴 Error"
+    }
+}
+
+# =====================================================================
+#  PERFORMANCE PROFILE: design / video / gaming / engineering
+# =====================================================================
+if ($doPerf) {
+    Step "[PERF] Performance profile: GPU, disk speed, memory speed"
+    $onAC = (Get-CimInstance Win32_Battery | Select-Object -First 1).BatteryStatus -eq 2
+    if (-not $onAC -and (Get-CimInstance Win32_Battery)) { Write-Host "   TIP: plug in the charger - laptops run slower on battery." -ForegroundColor Yellow }
+
+    # --- GPU ---
+    $vram = @{}
+    Get-ItemProperty 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*' -ErrorAction SilentlyContinue | ForEach-Object {
+        $m = $_.'HardwareInformation.qwMemorySize'
+        if ($m -and $_.DriverDesc) { $vram[$_.DriverDesc] = [math]::Round([double]$m / 1GB, 1) }
+    }
+    function Get-GpuTier($n) {
+        if ($n -match 'RTX\s*(40[89]0|50[89]0|3080 Ti|5000 Ada|4000 Ada|3500 Ada)') { return 5 }
+        if ($n -match 'RTX\s*(4070|5070|3080|3070|2080|A5000|A4000|A3000)')       { return 4 }
+        if ($n -match 'RTX\s*(4060|5060|4050|5050|3060|2070|2060|A2000|A1000|2000 Ada)|RX\s*(7600|7700|6700|6800|6850)|Arc\s*A7') { return 3 }
+        if ($n -match 'RTX\s*(3050|2050|A500)|GTX\s*16|GTX\s*10[67]0|RX\s*(6500|6550|6600|5500|5600)|Arc\s*A[35]|T(550|600|1000|1200)|Quadro|Radeon\s*(8\d0M|7\d0M|680M|8060S|8050S)') { return 2 }
+        if ($n -match 'Iris|Arc|MX\s*\d|Radeon\s*(Graphics|6\d0M)|GTX\s*10[35]0') { return 1 }
+        return 0
+    }
+    $gpuBest = $null; $gTier = 0; $gVram = 0
+    foreach ($g in @(Get-CimInstance Win32_VideoController)) {
+        $t = Get-GpuTier $g.Name
+        $vr = $vram[$g.Name]
+        Add-R 'Graphics' $g.Name ("Driver {0} | VRAM {1} GB | {2}x{3} @ {4} Hz" -f $g.DriverVersion, $vr, $g.CurrentHorizontalResolution, $g.CurrentVerticalResolution, $g.CurrentRefreshRate)
+        if ($g.CurrentRefreshRate -gt $K.Hz) { $K.Hz = [int]$g.CurrentRefreshRate }
+        if ($t -ge $gTier) { $gTier = $t; $gpuBest = $g.Name; $gVram = $vr }
+    }
+    $tierTxt = @{ 0 = 'Integrated basic'; 1 = 'Integrated good'; 2 = 'Entry gaming / design'; 3 = 'Mid gaming (RTX 4050-4060 class)'; 4 = 'High gaming (RTX 4070 class)'; 5 = 'Ultra (RTX 4080-4090 class)' }
+    $K.GPU = $gpuBest; $K.GTier = $gTier
+    $gst = if ($gTier -ge 3) { 'PASS' } elseif ($gTier -ge 1) { 'INFO' } else { 'WARN' }
+    Add-R 'Graphics' 'Best GPU class' ("$gpuBest -> " + $tierTxt[$gTier]) $gst
+    if ($K.Hz -ge 120) { Add-R 'Graphics' 'Screen refresh' "$($K.Hz) Hz" 'PASS' 'ល្អសម្រាប់ Game' }
+    elseif ($K.Hz)     { Add-R 'Graphics' 'Screen refresh' "$($K.Hz) Hz" 'INFO' '60Hz - ធម្មតា មិនល្អសម្រាប់ Game លឿន' }
+
+    # --- CPU tier ---
+    $cpuN = $K.CPU; $thr = $K.Threads
+    $hClass = $cpuN -match '\d{4,5}(H|HX|HS|HK)\b|Ultra \d+ \d{3}H'
+    if (($thr -ge 16 -and $hClass) -or $K.Cores -ge 14) { $cTier = 3 }
+    elseif ($thr -ge 12 -or ($K.Cores -ge 6 -and $hClass)) { $cTier = 2 }
+    elseif ($K.Cores -ge 4) { $cTier = 1 } else { $cTier = 0 }
+    $K.CTier = $cTier
+    Add-R 'Performance' 'CPU class' ("$cpuN ($($K.Cores)C/$thr T) -> " + @('Basic', 'Office', 'Creator', 'Workstation')[$cTier])
+
+    # --- Disk & memory speed (Windows built-in WinSAT) ---
+    Write-Host "   Measuring SSD read/write and RAM speed (WinSAT, ~1 min)..."
+    $rd = (winsat disk -seq -read -drive c) -join "`n"
+    $wr = (winsat disk -seq -write -drive c) -join "`n"
+    $mm = (winsat mem) -join "`n"
+    $rMB = if ($rd -match 'Sequential.*?Read\s+([\d\.]+)\s*MB/s') { [double]$matches[1] } else { $null }
+    $wMB = if ($wr -match 'Sequential.*?Write\s+([\d\.]+)\s*MB/s') { [double]$matches[1] } else { $null }
+    $mMB = if ($mm -match 'Memory Performance\s+([\d\.]+)\s*MB/s') { [double]$matches[1] } else { $null }
+    if ($rMB) {
+        $dst = if ($rMB -ge 1500) { 'PASS' } elseif ($rMB -ge 400) { 'INFO' } else { 'WARN' }
+        $dn  = if ($rMB -ge 1500) { 'NVMe លឿន - ល្អសម្រាប់ Video' } elseif ($rMB -ge 400) { 'SATA SSD - ប្រើបាន' } else { 'យឺត (HDD?) - ប្តូរ NVMe SSD' }
+        Add-R 'Performance' 'SSD speed' ("Read {0:N0} MB/s | Write {1:N0} MB/s" -f $rMB, $wMB) $dst $dn
+        $K.Disk = $rMB
+    } else { Add-R 'Performance' 'SSD speed' 'Not measured (run as Admin)' 'SKIP' }
+    if ($mMB) { Add-R 'Performance' 'RAM speed' ("{0:N0} MB/s" -f $mMB) }
+    $ramSlots = @(Get-CimInstance Win32_PhysicalMemory).Count
+    if ($ramSlots -eq 1) { Add-R 'Performance' 'RAM channel' 'Single channel (1 stick)' 'WARN' 'RAM 1 បន្ទះ - ដាក់ 2 បន្ទះ (dual channel) ឱ្យ GPU/Game លឿនជាង' }
+    elseif ($ramSlots -ge 2) { Add-R 'Performance' 'RAM channel' 'Dual channel' 'PASS' }
+
+    # --- Use-case ratings ---
+    $ram = $K.RAM; $gt = $gTier; $ct = $cTier
+    function Rate($good, $ok) { if ($good) { 2 } elseif ($ok) { 1 } else { 0 } }
+    $uses = [ordered]@{
+        'Office / Excel'                       = Rate ($ct -ge 1 -and $ram -ge 15) ($ram -ge 7)
+        'Photo (Photoshop / Lightroom)'        = Rate ($ct -ge 2 -and $ram -ge 15 -and $gt -ge 1) ($ct -ge 1 -and $ram -ge 7)
+        'Graphic design (Illustrator / Corel)' = Rate ($ct -ge 1 -and $ram -ge 15) ($ram -ge 7)
+        'Video 1080p (Premiere / CapCut)'      = Rate ($ct -ge 2 -and $ram -ge 15 -and $gt -ge 1) ($ct -ge 1 -and $ram -ge 7)
+        'Video 4K (Premiere / DaVinci)'        = Rate ($ct -ge 3 -and $ram -ge 31 -and $gt -ge 3) ($ct -ge 2 -and $ram -ge 15 -and $gt -ge 2)
+        '3D / CAD (AutoCAD / SketchUp / Blender)' = Rate ($ct -ge 2 -and $ram -ge 15 -and $gt -ge 3) ($ram -ge 15 -and $gt -ge 2)
+        'IT / Dev (VM, Docker, coding)'        = Rate ($ct -ge 2 -and $ram -ge 31) ($ct -ge 1 -and $ram -ge 15)
+        'Light games (LoL, Valorant, CS2, Dota 2)' = Rate ($gt -ge 2) ($gt -ge 1)
+        'AAA games (GTA V, PUBG, Cyberpunk)'   = Rate ($gt -ge 4 -and $ram -ge 15) ($gt -ge 3)
+        'Streaming (OBS)'                      = Rate ($ct -ge 2 -and $gt -ge 3) ($ct -ge 2 -and $gt -ge 1)
+    }
+    $icon = @{ 2 = '🟢 រលូន'; 1 = '🟠 ប្រើបាន (កំណត់ setting ទាប)'; 0 = '🔴 មិនណែនាំ' }
+    $stm  = @{ 2 = 'PASS'; 1 = 'WARN'; 0 = 'FAIL' }
+    $K.Uses = @()
+    foreach ($u in $uses.Keys) { Add-R 'Use case' $u $icon[$uses[$u]] 'INFO'; $K.Uses += "  $($icon[$uses[$u]].Substring(0,2)) $u" }
+
+    # --- Professional recommendations ---
+    $K.PerfTips = @()
+    if ($gt -lt 3) { $K.PerfTips += 'Game ធំ / 3D: ត្រូវការ GPU RTX 4050-4060 ឡើង (ឧ. Lenovo LOQ, Legion 5, ThinkPad P16s)' }
+    if ($ram -lt 15) { $K.PerfTips += 'Design/Video: RAM យ៉ាងតិច 16GB (Video 4K = 32GB)' }
+    if ($ramSlots -eq 1) { $K.PerfTips += 'ដាក់ RAM 2 បន្ទះ (dual channel) ឱ្យ Game/Graphic លឿន 20-40%' }
+    if ($K.Disk -and $K.Disk -lt 1500) { $K.PerfTips += 'Video editing: ប្រើ NVMe SSD (>1500 MB/s)' }
+    if ($K.Hz -and $K.Hz -lt 120 -and $gt -ge 3) { $K.PerfTips += 'Gaming: អេក្រង់ 144Hz ល្អជាង 60Hz' }
+    if ($ct -le 1) { $K.PerfTips += 'CPU ប្រភេទ U (low power) - Render/Export Video យឺត; ជ្រើស CPU ប្រភេទ H/HX' }
+    $K.PerfTips += 'ឧបករណ៍តេស្តជំនាញ: Cinebench 2024 (CPU), 3DMark Time Spy (GPU), CrystalDiskMark (SSD), HWiNFO64 (កំដៅ)'
+}
+
 # ---------------------------------------------------------------------
 # KHMER SUMMARY + REPORT
 $fails = @($R | Where-Object St -eq 'FAIL')
@@ -284,7 +558,7 @@ if ($fails.Count -gt 0)     { $verdict = '🔴 មានបញ្ហា - កុ
 elseif ($warns.Count -gt 0) { $verdict = '🟠 អាចទិញបាន - តែមានចំណុចត្រូវពិនិត្យ'; $vc = '#ef6c00' }
 else                        { $verdict = '🟢 ល្អ - អាចទិញបាន'; $vc = '#2e7d32' }
 
-$kh = @{ System='ព័ត៌មាន'; CPU='CPU'; RAM='RAM'; Battery='ថ្ម'; Storage='SSD'; Display='អេក្រង់'; Network='Wi-Fi/Bluetooth';
+$kh = @{ 'Excel Test'='Excel test'; 'Big Data'='Big data'; Graphics='GPU'; Performance='ល្បឿន'; 'Use case'='Use case'; System='ព័ត៌មាន'; CPU='CPU'; RAM='RAM'; Battery='ថ្ម'; Storage='SSD'; Display='អេក្រង់'; Network='Wi-Fi/Bluetooth';
          Devices='កាមេរ៉ា/សំឡេង'; Windows='Windows'; Excel='Excel'; BIOS='BIOS'; Input='Keyboard/Touchpad'; Ports='រន្ធ USB/HDMI'; Body='តួម៉ាស៊ីន' }
 $goodCats = @()
 foreach ($g in ($R | Group-Object Cat)) {
@@ -302,17 +576,19 @@ if ($K.RAM -lt 15)                 { $tips += 'បន្ថែម RAM ឱ្យ�
 if ($K.Bat -and $K.Bat -lt 80)     { $tips += 'ថ្មខ្សោយ - ស្នើប្តូរថ្ម ឬតថ្លៃ' }
 if ($K.Excel -eq '32')             { $tips += 'ដំឡើង Office 64-bit' }
 if ($K.Excel -eq 'none')           { $tips += 'ស្នើអ្នកលក់ដំឡើង Excel/Office' }
-if ($K.Win -notmatch 'Windows 11') { $tips += 'ដំឡើង Windows 11' }
+if ($K.Win -and $K.Win -notmatch 'Windows 11') { $tips += 'ដំឡើង Windows 11' }
 if ($K.CFree -ne $null -and $K.CFree -lt 20) { $tips += 'Drive C: ជិតពេញ - សម្អាត ឬប្តូរ SSD ធំ' }
 if ($fails.Count -gt 0)            { $tips += 'ស្នើអ្នកលក់ជួសជុលចំណុច ❌ មុនទិញ ឬតថ្លៃ' }
+if ($K.PerfTips) { $tips += $K.PerfTips }
 if ($tips.Count -eq 0)             { $tips += 'ម៉ាស៊ីនល្អ អាចទិញ/ប្រើបាន' }
 
-$batTxt = if ($K.Bat) { "ថ្ម $($K.Bat)%" + $(if ($K.Cyc -ne $null) { " ($($K.Cyc) cycles)" } else { '' }) } else { 'ថ្ម: រកមិនឃើញ' }
+$batTxt = if (-not $doBuy) { '' } elseif ($K.Bat) { "ថ្ម $($K.Bat)%" + $(if ($K.Cyc -ne $null) { " ($($K.Cyc) cycles)" } else { '' }) } else { 'ថ្ម: រកមិនឃើញ' }
 $L = New-Object System.Collections.Generic.List[string]
 $L.Add('📋 របាយការណ៍ពិនិត្យ Laptop  ' + (Get-Date -Format 'yyyy-MM-dd HH:mm'))
 $L.Add("🖥 $($K.Model)  |  S/N: $($K.Serial)")
 $L.Add("⚙️ $($K.CPU) ($($K.Cores) core)  |  RAM $($K.RAM)GB  |  SSD $($K.SSD)")
-$L.Add("🔋 $batTxt  |  $($K.Win)")
+if ($K.Win) { $L.Add("🔋 $batTxt  |  $($K.Win)") }
+if ($K.GPU) { $L.Add("🎮 GPU: $($K.GPU)") }
 $L.Add('━━━━━━━━━━━━━━')
 $L.Add("សរុប: $verdict")
 $L.Add("PASS $pass · WARN $($warns.Count) · FAIL $($fails.Count)")
@@ -322,7 +598,10 @@ if ($warns.Count) { $L.Add('⚠️ គួរពិនិត្យ:'); foreach ($
 if ($fails.Count) { $L.Add('❌ បញ្ហា:');     foreach ($x in $fails) { $L.Add("  • $($x.Item): $($x.Note)") } }
 if ($skips.Count) { $L.Add('⏭ មិនទាន់តេស្ត: ' + (($skips | ForEach-Object Item) -join ', ')) }
 $L.Add('')
-$L.Add("📊 Excel 50,000 rows: $xlFit")
+$L.Add("📊 Excel (spec): $xlFit")
+if ($K.XlLine)  { $L.Add($K.XlLine) }
+if ($K.BigLine) { $L.Add($K.BigLine) }
+if ($K.Uses)    { $L.Add(''); $L.Add('🎯 សមត្ថភាពប្រើប្រាស់:'); foreach ($u in $K.Uses) { $L.Add($u) } }
 $L.Add('💡 ណែនាំ:'); foreach ($t in $tips) { $L.Add("  • $t") }
 $summary = $L -join "`r`n"
 
@@ -387,7 +666,7 @@ if ($TelegramBotToken) {
         $cap = "{0} | S/N {1} | PASS {2} WARN {3} FAIL {4}" -f $K.Model, $K.Serial, $pass, $warns.Count, $fails.Count
         curl.exe -s -X POST "$api/sendMessage" -d "chat_id=$TelegramChatId" --data-urlencode "text@$out\SUMMARY.txt" | Out-Null
         curl.exe -s -X POST "$api/sendDocument" -F "chat_id=$TelegramChatId" -F "caption=$cap" -F "document=@$tgFile" | Out-Null
-        curl.exe -s -X POST "$api/sendDocument" -F "chat_id=$TelegramChatId" -F "document=@$out\battery-report.html" | Out-Null
+        if (Test-Path "$out\battery-report.html") { curl.exe -s -X POST "$api/sendDocument" -F "chat_id=$TelegramChatId" -F "document=@$out\battery-report.html" | Out-Null }
         Write-Host "Sent to Telegram: summary + full report + battery report." -ForegroundColor Green
     } else { Write-Host "Telegram: no chat found - not sent." -ForegroundColor Yellow }
 }
