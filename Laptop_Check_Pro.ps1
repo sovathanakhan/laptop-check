@@ -110,6 +110,7 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
 if (-not $isAdmin) { Write-Host "WARNING: not Administrator - SSD/BIOS/speed checks may be limited." -ForegroundColor Yellow }
 
 Write-Host ""
+if ($Tests -and -not $Mode) { $Mode = '6' }
 if (-not $Mode) {
     Write-Host "Choose test mode (AUTO - no questions during the test):" -ForegroundColor Cyan
     Write-Host "  [1] Buy check - automatic hardware inspection"
@@ -117,13 +118,14 @@ if (-not $Mode) {
     Write-Host "  [3] Excel + Big Data only"
     Write-Host "  [4] Design / Video / Game / IT profile only"
     Write-Host "  [5] Send the LAST report to Telegram again (no test)"
+    Write-Host "  [6] CHOOSE tests (battery life 1 min, battery, SSD, CPU... pick any)"
     Write-Host "  Tip: skip parts with  $Skip='stress,excel,big,perf'  before the command" -ForegroundColor DarkGray
-    Write-Host "  Starting [2] PRO automatically in 10 seconds - press 1-5 to choose..." -ForegroundColor Yellow
+    Write-Host "  Starting [2] PRO automatically in 10 seconds - press 1-6 to choose..." -ForegroundColor Yellow
     $Mode = '2'
     $endT = (Get-Date).AddSeconds(10)
     try {
         while ((Get-Date) -lt $endT) {
-            if ([Console]::KeyAvailable) { $kc = [string][Console]::ReadKey($true).KeyChar; if ('12345'.Contains($kc) -and $kc) { $Mode = $kc; break } }
+            if ([Console]::KeyAvailable) { $kc = [string][Console]::ReadKey($true).KeyChar; if ('123456'.Contains($kc) -and $kc) { $Mode = $kc; break } }
             Start-Sleep -Milliseconds 100
         }
     } catch {}
@@ -136,6 +138,29 @@ $doBig   = $Mode -in '2', '3'
 $doPerf  = $Mode -in '2', '4'
 $sk = "$Skip".ToLower()
 $doStress = $sk -notmatch 'stress'
+$doBat = $doBuy; $doSSD = $doBuy; $doDev = $doBuy; $doWin = $doBuy; $doBios = $doBuy; $doBatLife = $false
+if ($Mode -eq '6') {
+    if (-not $Tests) {
+        Write-Host ""
+        Write-Host "Choose tests (type numbers, e.g. 1,2,6):" -ForegroundColor Cyan
+        Write-Host "  1  Battery health + charger        (5 s)"
+        Write-Host "  2  Battery LIFE test - unplug      (1 min)"
+        Write-Host "  3  SSD health                      (5 s)"
+        Write-Host "  4  Screen, Wi-Fi, keyboard, camera (10 s)"
+        Write-Host "  5  Windows, Excel, BIOS            (20 s)"
+        Write-Host "  6  CPU stress + heat               (1 min)"
+        Write-Host "  7  Excel big-data test             (2-10 min)"
+        Write-Host "  8  Big Data 1.1M x 16,000          (up to 2 min)"
+        Write-Host "  9  Design / Video / Game profile   (1 min)"
+        $Tests = Read-Host "Tests"
+    }
+    $sel = @("$Tests" -split '[,\s]+' | Where-Object { $_ })
+    $doBat = $sel -contains '1'; $doBatLife = $sel -contains '2'; $doSSD = $sel -contains '3'; $doDev = $sel -contains '4'
+    $doWin = $sel -contains '5'; $doBios = $sel -contains '5'; $doStress = $sel -contains '6'
+    $doExcel = $sel -contains '7'; $doBig = $sel -contains '8'; $doPerf = $sel -contains '9'
+    $doBuy = $doBat -or $doSSD -or $doDev -or $doWin -or $doStress
+    Write-Host ("Selected tests: " + ($sel -join ', ')) -ForegroundColor Green
+}
 if ($sk -match 'excel') { $doExcel = $false }
 if ($sk -match 'big')   { $doBig = $false }
 if ($sk -match 'perf')  { $doPerf = $false }
@@ -193,6 +218,7 @@ foreach ($m in $mods) {
 
 if ($doBuy) {
 # ---------------------------------------------------------------------
+if ($doBat) {
 Step "[2/7] Battery report"
 $xmlPath = Join-Path $out 'battery.xml'
 powercfg /batteryreport /output "$out\battery-report.html" | Out-Null
@@ -235,7 +261,9 @@ if ($bs) {
     else { Add-R 'Battery' 'Charger test' ("On battery, using {0:N1} W" -f ($bs.DischargeRate / 1000)) 'SKIP' 'ដោត charger ដើម្បីតេស្តការសាក' }
 }
 
+}
 # ---------------------------------------------------------------------
+if ($doSSD) {
 Step "[3/7] SSD / storage health"
 foreach ($d in @(Get-PhysicalDisk)) {
     $rc = $d | Get-StorageReliabilityCounter
@@ -258,7 +286,9 @@ $c = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
 $K.CFree = GB $c.FreeSpace
 Add-R 'Storage' 'Drive C:' ("{0} GB free of {1} GB" -f (GB $c.FreeSpace), (GB $c.Size))
 
+}
 # ---------------------------------------------------------------------
+if ($doDev) {
 Step "[4/7] Screen, Wi-Fi, Bluetooth, camera, audio, drivers"
 foreach ($v in @(Get-CimInstance Win32_VideoController)) {
     $res = "{0} x {1}" -f $v.CurrentHorizontalResolution, $v.CurrentVerticalResolution
@@ -305,7 +335,9 @@ $bad = @(Get-PnpDevice -PresentOnly | Where-Object { $_.Status -ne 'OK' -and $_.
 if ($bad.Count -eq 0) { Add-R 'Devices' 'Driver errors' 'None' 'PASS' 'Driver គ្រប់គ្រាន់' }
 else { Add-R 'Devices' 'Driver errors' (($bad | ForEach-Object FriendlyName) -join '; ') 'WARN' 'មានឧបករណ៍ខ្វះ driver ឬខូច' }
 
+}
 # ---------------------------------------------------------------------
+if ($doWin) {
 Step "[5/7] Windows, activation, Excel (please wait ~20 sec)"
 $os = Get-CimInstance Win32_OperatingSystem
 $K.Win = $os.Caption -replace 'Microsoft ', ''
@@ -330,7 +362,9 @@ if ($xl) {
     else { Add-R 'Excel' 'Excel' "64-bit, v$ver" 'PASS' 'ល្អសម្រាប់ data ធំ' }
 } else { $K.Excel = 'none'; Add-R 'Excel' 'Excel' 'Not installed' 'WARN' 'មិនទាន់មាន Excel - ស្នើអ្នកលក់ដំឡើង' }
 
+}
 # ---------------------------------------------------------------------
+if ($doBios) {
 Step "[6/7] BIOS security (Lenovo)"
 $pw = Get-CimInstance -Namespace root\wmi -ClassName Lenovo_BiosPasswordSettings
 if ($pw) {
@@ -340,6 +374,7 @@ if ($pw) {
 $ct = Get-CimInstance -Namespace root\wmi -ClassName Lenovo_BiosSetting | Where-Object { $_.CurrentSetting -match 'Computrace|Absolute' }
 if ($ct) { Add-R 'BIOS' 'Anti-theft module' (($ct | ForEach-Object CurrentSetting) -join '; ') 'INFO' }
 
+}
 # ---------------------------------------------------------------------
 Step "[7/7] CPU stress + heat test (60 sec)"
 if (-not $doStress) { Add-R 'CPU' 'Stress test' 'Skipped' 'SKIP' } else {
@@ -374,6 +409,53 @@ if ($temps.Count) {
 }
 
 
+}
+
+
+# =====================================================================
+#  BATTERY LIFE TEST (1 minute on battery)
+# =====================================================================
+if ($doBatLife) {
+    Step "[BATTERY LIFE] 1-minute battery life test"
+    $bst0 = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus | Select-Object -First 1
+    if (-not $bst0) { Add-R 'Battery' 'Battery life test' 'No battery found' 'FAIL' 'រកមិនឃើញថ្ម' }
+    else {
+        if ($bst0.PowerOnline) {
+            Write-Host "   UNPLUG the charger now (waiting up to 60 s)..." -ForegroundColor Yellow
+            for ($w8 = 0; $w8 -lt 30; $w8++) {
+                Start-Sleep 2
+                $bst0 = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus | Select-Object -First 1
+                if (-not $bst0.PowerOnline) { break }
+            }
+        }
+        if ($bst0.PowerOnline) { Add-R 'Battery' 'Battery life test' 'Charger still plugged in' 'SKIP' 'ត្រូវដកឆ្នាំងសាកដើម្បីតេស្ត' }
+        else {
+            $fullCap = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1).FullChargedCapacity
+            $cap0 = [double]$bst0.RemainingCapacity
+            $rates = @()
+            Write-Host "   Measuring power use for 60 seconds - keep screen on, do not use the laptop..."
+            for ($t5 = 0; $t5 -lt 12; $t5++) {
+                Start-Sleep 5
+                $bs5 = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus | Select-Object -First 1
+                if ($bs5.DischargeRate -gt 0) { $rates += [double]$bs5.DischargeRate }
+                Write-Host ("   ...{0} s  {1:N1} W" -f (($t5 + 1) * 5), ($bs5.DischargeRate / 1000))
+            }
+            $cap1 = [double]$bs5.RemainingCapacity
+            $rate = if ($rates.Count) { ($rates | Measure-Object -Average).Average } else { ($cap0 - $cap1) * 60 }
+            if ($rate -gt 0) {
+                $hNow  = [math]::Round($cap1 / $rate, 1)
+                $hFull = if ($fullCap) { [math]::Round($fullCap / $rate, 1) } else { $null }
+                $K.BatLife = $hFull
+                Add-R 'Battery' 'Power use (idle, screen on)' ("{0:N1} W" -f ($rate / 1000))
+                $pctNow = [int]([double]$bs5.RemainingCapacity * 100 / [math]::Max([double]$fullCap, 1))
+                $txt = "Full charge ~{0} h  |  Now ({1}%) ~{2} h" -f $hFull, $pctNow, $hNow
+                if ($hFull -ge 6)     { Add-R 'Battery' 'Battery life (light use)' $txt 'PASS' 'ថ្មប្រើបានយូរ' }
+                elseif ($hFull -ge 3) { Add-R 'Battery' 'Battery life (light use)' $txt 'WARN' 'ថ្មប្រើបានមធ្យម' }
+                else                  { Add-R 'Battery' 'Battery life (light use)' $txt 'FAIL' 'ថ្មប្រើបានខ្លី - ស្នើប្តូរថ្ម' }
+                Write-Host "   Plug the charger back in." -ForegroundColor Yellow
+            } else { Add-R 'Battery' 'Battery life test' 'Could not measure' 'SKIP' 'Windows មិនផ្តល់ទិន្នន័យថ្ម' }
+        }
+    }
 }
 
 # =====================================================================
@@ -665,6 +747,7 @@ $L.Add("🖥 $($K.Model)  |  S/N: $($K.Serial)")
 $L.Add("⚙️ $($K.CPU) ($($K.Cores) core)  |  RAM $($K.RAM)GB  |  SSD $($K.SSD)")
 if ($K.Win) { $L.Add("🔋 $batTxt  |  $($K.Win)") }
 if ($K.GPU) { $L.Add("🎮 GPU: $($K.GPU)") }
+if ($K.BatLife) { $L.Add("⏱ ថ្មប្រើបានប្រហែល $($K.BatLife) ម៉ោង (ប្រើស្រាល, សាកពេញ)") }
 $L.Add('━━━━━━━━━━━━━━')
 $L.Add("សរុប: $verdict")
 $L.Add("PASS $pass · WARN $($warns.Count) · FAIL $($fails.Count)")
@@ -673,7 +756,7 @@ if ($goodCats.Count) { $L.Add('✅ ល្អ: ' + ($goodCats -join ', ')) }
 if ($warns.Count) { $L.Add('⚠️ គួរពិនិត្យ:'); foreach ($x in $warns) { $L.Add("  • $($x.Item): $($x.Note)") } }
 if ($fails.Count) { $L.Add('❌ បញ្ហា:');     foreach ($x in $fails) { $L.Add("  • $($x.Item): $($x.Note)") } }
 if ($skips.Count) { $L.Add('⏭ មិនទាន់តេស្ត: ' + (($skips | ForEach-Object Item) -join ', ')) }
-if ($doBuy) { $L.Add('👁 ពិនិត្យដោយភ្នែក: អេក្រង់ (ចំណុចខូច), គ្រាប់ Keyboard, Hinge, តួ, ថ្មប៉ោង') }
+if ($doDev) { $L.Add('👁 ពិនិត្យដោយភ្នែក: អេក្រង់ (ចំណុចខូច), គ្រាប់ Keyboard, Hinge, តួ, ថ្មប៉ោង') }
 $L.Add('')
 $L.Add("📊 Excel (spec): $xlFit")
 if ($K.XlLine)  { $L.Add($K.XlLine) }
