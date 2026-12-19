@@ -37,6 +37,17 @@ function Test-Stop {
     } catch {}
     return $global:LcStop
 }
+function Wait-BgJob($job, $timeoutSec) {
+    $swb = [Diagnostics.Stopwatch]::StartNew(); $nextMsg = 15
+    while ($job.State -in 'Running', 'NotStarted') {
+        if (Test-Stop) { Stop-Job $job; return 'stopped' }
+        if ($swb.Elapsed.TotalSeconds -gt $timeoutSec) { Stop-Job $job; return 'timeout' }
+        if ($swb.Elapsed.TotalSeconds -ge $nextMsg) { Write-Host ("   ...{0:N0} s  (press 0 to stop)" -f $swb.Elapsed.TotalSeconds); $nextMsg += 15 }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($job.State -eq 'Failed') { return 'failed' }
+    return 'done'
+}
 function Go($flag) { if (Test-Stop) { return $false }; return [bool]$flag }
 function Ask($cat, $item, $question, $failNote) {
     $a = Read-Host "   $question  (Y = yes / N = no / Enter = skip)"
@@ -358,8 +369,12 @@ $os = Get-CimInstance Win32_OperatingSystem
 $K.Win = $os.Caption -replace 'Microsoft ', ''
 if ($os.Caption -match 'Windows 11') { Add-R 'Windows' 'Version' ("{0} (build {1})" -f $os.Caption, $os.BuildNumber) 'PASS' }
 else { Add-R 'Windows' 'Version' ("{0} (build {1})" -f $os.Caption, $os.BuildNumber) 'WARN' 'Windows 10 ឈប់ support ហើយ - ស្នើដំឡើង Windows 11' }
-$lic = @(Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL")
-if ($lic | Where-Object { $_.LicenseStatus -eq 1 }) { Add-R 'Windows' 'Activation' 'Activated' 'PASS' 'Windows មាន license' }
+$ljob = Start-Job { @(Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL") | ForEach-Object { [int]$_.LicenseStatus } }
+$ls0 = Wait-BgJob $ljob 90
+$lic = @(Receive-Job $ljob -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ LicenseStatus = $_ } })
+Remove-Job $ljob -Force
+if ($ls0 -ne 'done') { Add-R 'Windows' 'Activation' "Not checked ($ls0)" 'SKIP' }
+elseif ($lic | Where-Object { $_.LicenseStatus -eq 1 }) { Add-R 'Windows' 'Activation' 'Activated' 'PASS' 'Windows មាន license' }
 else { Add-R 'Windows' 'Activation' 'NOT activated' 'FAIL' 'Windows មិនទាន់ Activate - ស្នើអ្នកលក់' }
 
 $dsr = (dsregcmd /status) -join "`n"
@@ -495,62 +510,66 @@ if (Go $doExcel) {
 if (Go $doExcel) {
     $label = "{0:N0} x {1} ({2:N0} M cells)" -f $xr, $xc, ($cells / 1e6)
     $before = @(Get-Process EXCEL -ErrorAction SilentlyContinue | ForEach-Object Id)
-    $xl = $null; $wb = $null; $xlPid = $null
-    $XT = [ordered]@{}
-    try {
-        $xl = New-Object -ComObject Excel.Application
-        $xlPid = @(Get-Process EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object Id) | Select-Object -First 1
-        $xl.Visible = $false; $xl.DisplayAlerts = $false; $xl.ScreenUpdating = $false
-        $wb = $xl.Workbooks.Add(); $ws = $wb.Worksheets.Item(1)
-        $xl.Calculation = -4135   # manual
-        $xl.CalculateBeforeSave = $false
-        $data = $ws.Range($ws.Cells.Item(1, 1), $ws.Cells.Item($xr, $xc))
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-
-        Write-Host "   1/7 Generating $label random numbers..."
-        $data.Formula = '=RANDBETWEEN(1,1000000)'; $xl.Calculate()
-        $XT['Generate data'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
-
-        Write-Host "   2/7 Converting formulas to values (copy / paste values)..."
-        [void]$data.Copy(); [void]$data.PasteSpecial(-4163); $xl.CutCopyMode = $false
-        $XT['Paste values'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
-
-        Write-Host "   3/7 SUM formula on every row..."
-        $ws.Range($ws.Cells.Item(1, $xc + 1), $ws.Cells.Item($xr, $xc + 1)).FormulaR1C1 = "=SUM(RC1:RC$xc)"
-        $xl.Calculate()
-        $XT['SUM every row'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
-
-        Write-Host "   4/7 VLOOKUP 5,000 lookups across all rows..."
-        $lk = [math]::Min(5000, $xr)
-        $ws.Range($ws.Cells.Item(1, $xc + 2), $ws.Cells.Item($lk, $xc + 2)).FormulaR1C1 = "=VLOOKUP(RC2,R1C1:R${xr}C2,2,FALSE)"
-        $xl.Calculate()
-        $XT['VLOOKUP x5000'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
-
-        Write-Host "   5/7 Sorting all rows..."
-        $xl.Calculation = -4135
-        [void]$data.Sort($ws.Range('B1'), 1, [Type]::Missing, [Type]::Missing, 1, [Type]::Missing, 1, 2)
-        $XT['Sort'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
-
-        Write-Host "   6/7 Filter (AutoFilter > 500000)..."
-        [void]$data.AutoFilter(2, '>500000'); $ws.AutoFilterMode = $false
-        $XT['Filter'] = $sw.Elapsed.TotalSeconds; $sw.Restart()
-
-        Write-Host "   7/7 Saving .xlsx..."
-        $tmpX = Join-Path $env:TEMP "lc_excel_test_$stamp.xlsx"
-        $wb.SaveAs($tmpX, 51)
-        $XT['Save .xlsx'] = $sw.Elapsed.TotalSeconds
-        $fileMB = [math]::Round((Get-Item $tmpX).Length / 1MB, 1)
-
-        $peakGB = $null
-        if ($xlPid) { $p = Get-Process -Id $xlPid; $p.Refresh(); $peakGB = [math]::Round($p.PeakWorkingSet64 / 1GB, 2) }
-        $total = ($XT.Values | Measure-Object -Sum).Sum
+    Write-Host "   Running in background (up to 15 min) - press 0 to stop and send report..."
+    $xjob = Start-Job -ArgumentList $xr, $xc, $stamp -ScriptBlock {
+        param($xr, $xc, $stamp)
+        $names = @(); $secs = @(); $fileMB = $null; $peakGB = $null; $err = $null
+        $before = @(Get-Process EXCEL -ErrorAction SilentlyContinue | ForEach-Object Id)
+        $xl = $null; $wb = $null; $xlPid = $null
+        try {
+            $xl = New-Object -ComObject Excel.Application
+            $xlPid = @(Get-Process EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object Id) | Select-Object -First 1
+            $xl.Visible = $false; $xl.DisplayAlerts = $false; $xl.ScreenUpdating = $false
+            $wb = $xl.Workbooks.Add(); $ws = $wb.Worksheets.Item(1)
+            $xl.Calculation = -4135; $xl.CalculateBeforeSave = $false
+            $data = $ws.Range($ws.Cells.Item(1, 1), $ws.Cells.Item($xr, $xc))
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $data.Formula = '=RANDBETWEEN(1,1000000)'; $xl.Calculate()
+            $names += 'Generate data'; $secs += $sw.Elapsed.TotalSeconds; $sw.Restart()
+            [void]$data.Copy(); [void]$data.PasteSpecial(-4163); $xl.CutCopyMode = $false
+            $names += 'Paste values'; $secs += $sw.Elapsed.TotalSeconds; $sw.Restart()
+            $ws.Range($ws.Cells.Item(1, $xc + 1), $ws.Cells.Item($xr, $xc + 1)).FormulaR1C1 = "=SUM(RC1:RC$xc)"; $xl.Calculate()
+            $names += 'SUM every row'; $secs += $sw.Elapsed.TotalSeconds; $sw.Restart()
+            $lk = [math]::Min(5000, $xr)
+            $ws.Range($ws.Cells.Item(1, $xc + 2), $ws.Cells.Item($lk, $xc + 2)).FormulaR1C1 = "=VLOOKUP(RC2,R1C1:R${xr}C2,2,FALSE)"; $xl.Calculate()
+            $names += 'VLOOKUP x5000'; $secs += $sw.Elapsed.TotalSeconds; $sw.Restart()
+            [void]$data.Sort($ws.Range('B1'), 1, [Type]::Missing, [Type]::Missing, 1, [Type]::Missing, 1, 2)
+            $names += 'Sort'; $secs += $sw.Elapsed.TotalSeconds; $sw.Restart()
+            [void]$data.AutoFilter(2, '>500000'); $ws.AutoFilterMode = $false
+            $names += 'Filter'; $secs += $sw.Elapsed.TotalSeconds; $sw.Restart()
+            $tmpX = Join-Path $env:TEMP "lc_excel_test_$stamp.xlsx"
+            $wb.SaveAs($tmpX, 51)
+            $names += 'Save .xlsx'; $secs += $sw.Elapsed.TotalSeconds
+            $fileMB = [math]::Round((Get-Item $tmpX).Length / 1MB, 1)
+            if ($xlPid) { $p = Get-Process -Id $xlPid; $p.Refresh(); $peakGB = [math]::Round($p.PeakWorkingSet64 / 1GB, 2) }
+            Remove-Item $tmpX -Force -ErrorAction SilentlyContinue
+        } catch { $err = $_.Exception.Message }
+        finally {
+            if ($wb) { try { $wb.Close($false) } catch {} }
+            if ($xl) { try { $xl.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($xl) }
+            [GC]::Collect(); Start-Sleep 2
+            if ($xlPid -and (Get-Process -Id $xlPid -ErrorAction SilentlyContinue)) { Stop-Process -Id $xlPid -Force }
+        }
+        [pscustomobject]@{ Kind = 'xl'; Names = $names; Secs = $secs; FileMB = $fileMB; PeakGB = $peakGB; Err = $err }
+    }
+    $xs = Wait-BgJob $xjob 900
+    $xo = @(Receive-Job $xjob -ErrorAction SilentlyContinue | Where-Object { $_.Kind -eq 'xl' }) | Select-Object -Last 1
+    Remove-Job $xjob -Force
+    Get-Process EXCEL -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | Stop-Process -Force -ErrorAction SilentlyContinue
+    if ($xs -ne 'done' -or -not $xo) {
+        Add-R 'Excel Test' "Excel $label" "Not finished ($xs)" 'SKIP' 'តេស្ត Excel មិនបានបញ្ចប់'
+        $K.XlLine = "📊 Excel $label`: ⏭ មិនបានបញ្ចប់ ($xs)"
+    } elseif ($xo.Err) {
+        Add-R 'Excel Test' "Excel $label" ("Error: " + $xo.Err) 'FAIL' 'Excel គាំង ឬអស់ RAM'
+        $K.XlLine = "📊 Excel $label`: 🔴 មិនអាចដំណើរការ ($($xo.Err))"
+    } else {
+        $total = 0
+        for ($ix = 0; $ix -lt @($xo.Names).Count; $ix++) { Add-R 'Excel Test' @($xo.Names)[$ix] ("{0:N1} s" -f [double]@($xo.Secs)[$ix]); $total += [double]@($xo.Secs)[$ix] }
         $spm = $total / ($cells / 1e6)
-
-        foreach ($tk in $XT.Keys) { Add-R 'Excel Test' $tk ("{0:N1} s" -f $XT[$tk]) }
-        Add-R 'Excel Test' 'File size' "$fileMB MB"
+        $peakGB = $xo.PeakGB
+        Add-R 'Excel Test' 'File size' "$($xo.FileMB) MB"
         if ($peakGB) {
-            $memPct = $peakGB / $K.RAM * 100
-            if ($memPct -lt 60) { Add-R 'Excel Test' 'Excel RAM used' "$peakGB GB" 'PASS' 'RAM គ្រប់គ្រាន់' }
+            if ($peakGB / $K.RAM * 100 -lt 60) { Add-R 'Excel Test' 'Excel RAM used' "$peakGB GB" 'PASS' 'RAM គ្រប់គ្រាន់' }
             else { Add-R 'Excel Test' 'Excel RAM used' "$peakGB GB" 'WARN' 'RAM ជិតពេញ - គួរបន្ថែម RAM' }
         }
         if ($spm -le 4)      { $xst = 'PASS'; $K.XlRate = '🟢 លឿន រលូន' }
@@ -558,18 +577,6 @@ if (Go $doExcel) {
         else                 { $xst = 'FAIL'; $K.XlRate = '🔴 យឺតខ្លាំង' }
         Add-R 'Excel Test' "TOTAL $label" ("{0:N0} s  ({1:N1} s per million cells)" -f $total, $spm) $xst $K.XlRate
         $K.XlLine = "📊 Excel $label`: $($K.XlRate) - {0:N0}s, RAM {1}GB" -f $total, $peakGB
-        Remove-Item $tmpX -Force
-    }
-    catch {
-        Add-R 'Excel Test' "Excel $label" ("Error: " + $_.Exception.Message) 'FAIL' 'Excel គាំង ឬអស់ RAM / ឬមិនមាន Excel'
-        $K.XlLine = "📊 Excel $label`: 🔴 មិនអាចដំណើរការ ($($_.Exception.Message))"
-    }
-    finally {
-        if ($wb) { try { $wb.Close($false) } catch {} }
-        if ($xl) { try { $xl.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($xl) }
-        [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-        Start-Sleep 3
-        if ($xlPid -and (Get-Process -Id $xlPid -ErrorAction SilentlyContinue)) { Stop-Process -Id $xlPid -Force }
     }
 }
 
@@ -579,8 +586,9 @@ if (Go $doExcel) {
 if (Go $doBig) {
     $br = 1100000; $bc = 16000; $budget = 120
     Step ("[BIG DATA] {0:N0} rows x {1:N0} columns ({2:N1} billion values) - streaming engine test" -f $br, $bc, ($br * [double]$bc / 1e9))
-    if (-not ('LcBig2' -as [type])) {
-    Add-Type -TypeDefinition @'
+    $bjob = Start-Job -ArgumentList $br, $bc, $budget -ScriptBlock {
+        param($br, $bc, $budget)
+        Add-Type -TypeDefinition @'
 using System; using System.Diagnostics; using System.Threading; using System.Threading.Tasks; using System.Collections.Generic;
 public static class LcBig2 {
     public static double[] Run(int rows, int cols, double budget) {
@@ -607,10 +615,16 @@ public static class LcBig2 {
     }
 }
 '@
+        $rr = [LcBig2]::Run($br, $bc, $budget)
+        [pscustomobject]@{ Kind = 'big'; R = $rr }
     }
     try {
-        Write-Host "   Sort + lookup + group/SUM across all columns (max $budget s)..."
-        $res = [LcBig2]::Run($br, $bc, $budget)
+        Write-Host "   Sort + lookup + group/SUM across all columns (max $budget s) - press 0 to stop..."
+        $bs0 = Wait-BgJob $bjob ($budget + 120)
+        $bo = @(Receive-Job $bjob -ErrorAction SilentlyContinue | Where-Object { $_.Kind -eq 'big' }) | Select-Object -Last 1
+        Remove-Job $bjob -Force
+        if ($bs0 -ne 'done' -or -not $bo) { throw "not finished ($bs0)" }
+        $res = @($bo.R | ForEach-Object { [double]$_ })
         $colsDone = [int]$res[3]
         $vals = [double]$br * $colsDone
         $mps = $vals / [math]::Max($res[2], 0.001) / 1e6
@@ -625,8 +639,13 @@ public static class LcBig2 {
         Add-R 'Big Data' 'Speed' ("{0:N0} million values/s - {1}" -f $mps, $estTxt) $bst ($K.BigRate + ' - Power Query / Power BI / data > 1M rows')
         $K.BigLine = "🧮 Big Data {0:N0} x {1:N0}: {2} - {3:N0} M values/s ({4})" -f $br, $bc, $K.BigRate, $mps, $estTxt
     } catch {
-        Add-R 'Big Data' 'Engine test' ("Error: " + $_.Exception.Message) 'FAIL' 'អស់ RAM / Error'
-        $K.BigLine = "🧮 Big Data: 🔴 Error"
+        if ($global:LcStop -or "$($_.Exception.Message)" -match 'not finished') {
+            Add-R 'Big Data' 'Engine test' ("$($_.Exception.Message)") 'SKIP' 'មិនបានបញ្ចប់'
+            $K.BigLine = "🧮 Big Data: ⏭ មិនបានបញ្ចប់"
+        } else {
+            Add-R 'Big Data' 'Engine test' ("Error: " + $_.Exception.Message) 'FAIL' 'អស់ RAM / Error'
+            $K.BigLine = "🧮 Big Data: 🔴 Error"
+        }
     }
 }
 
@@ -678,9 +697,11 @@ if (Go $doPerf) {
 
     # --- Disk & memory speed (Windows built-in WinSAT) ---
     Write-Host "   Measuring SSD read/write and RAM speed (WinSAT, ~1 min)..."
-    $rd = (winsat disk -seq -read -drive c) -join "`n"
-    $wr = (winsat disk -seq -write -drive c) -join "`n"
-    $mm = (winsat mem) -join "`n"
+    $wjob = Start-Job { (winsat disk -seq -read -drive c) -join "`n"; '#SPLIT#'; (winsat disk -seq -write -drive c) -join "`n"; '#SPLIT#'; (winsat mem) -join "`n" }
+    $ws0 = Wait-BgJob $wjob 180
+    $wparts = ((@(Receive-Job $wjob -ErrorAction SilentlyContinue) -join "`n") -split '#SPLIT#')
+    Remove-Job $wjob -Force
+    $rd = "$($wparts[0])"; $wr = "$($wparts[1])"; $mm = "$($wparts[2])"
     $rMB = if ($rd -match 'Sequential.*?Read\s+([\d\.]+)\s*MB/s') { [double]$matches[1] } else { $null }
     $wMB = if ($wr -match 'Sequential.*?Write\s+([\d\.]+)\s*MB/s') { [double]$matches[1] } else { $null }
     $mMB = if ($mm -match 'Memory Performance\s+([\d\.]+)\s*MB/s') { [double]$matches[1] } else { $null }
