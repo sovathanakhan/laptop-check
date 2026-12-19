@@ -41,6 +41,76 @@ function Ask($cat, $item, $question, $failNote) {
     else { Add-R $cat $item 'Not tested' 'SKIP' 'មិនទាន់តេស្ត' }
 }
 
+$SendTG = {
+# Telegram: send summary + full report (automatic when a token is given)
+if ($TelegramBotToken) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $api = "https://api.telegram.org/bot$TelegramBotToken"
+    $tgLog = Join-Path $out 'telegram_log.txt'
+    if (-not $TelegramChatId) {
+        try { $u = Invoke-RestMethod "$api/getUpdates" -ErrorAction Stop } catch { $u = $null; Add-Content $tgLog "getUpdates error: $($_.Exception.Message)" }
+        $chats = @()
+        foreach ($x in @($u.result)) {
+            if ($x.message)        { $chats += $x.message.chat }
+            if ($x.my_chat_member) { $chats += $x.my_chat_member.chat }
+            if ($x.channel_post)   { $chats += $x.channel_post.chat }
+        }
+        $grp  = @($chats | Where-Object { $_.type -in 'group', 'supergroup', 'channel' }) | Select-Object -Last 1
+        $pick = if ($grp) { $grp } else { @($chats) | Select-Object -Last 1 }
+        if ($pick) {
+            $TelegramChatId = "$($pick.id)"
+            $tgName = if ($pick.title) { $pick.title } else { $pick.first_name }
+            Write-Host "   Telegram chat found: $tgName  (chat id: $TelegramChatId)" -ForegroundColor Green
+            Write-Host "   IMPORTANT: add this line to your Gist so it always works:  `$TelegramChatId = '$TelegramChatId'" -ForegroundColor Yellow
+        }
+    }
+    if (-not $TelegramChatId) {
+        Write-Host "Telegram NOT sent: no chat id. Telegram keeps bot messages only 24 hours." -ForegroundColor Red
+        Write-Host "  Fix: in your group send /start@Checks_Laptop_bot, run again, then put the chat id in your Gist." -ForegroundColor Red
+    } else {
+        Write-Host "Sending report to Telegram..." -ForegroundColor Yellow
+        function Send-TG([string[]]$fargs) {
+            $tr = (& curl.exe -s -S @fargs 2>&1) -join ' '
+            Add-Content $tgLog $tr
+            return $tr
+        }
+        $hasCurl = [bool](Get-Command curl.exe -ErrorAction SilentlyContinue)
+        $sumFile = Join-Path $out 'SUMMARY_tg.txt'
+        $sumTxt = if ($summary.Length -gt 3900) { $summary.Substring(0, 3900) + "`r`n..." } else { $summary }
+        [IO.File]::WriteAllText($sumFile, $sumTxt, (New-Object System.Text.UTF8Encoding($false)))
+        $tgFile = Join-Path $out ("Report_{0}_{1}.html" -f ($K.Serial -replace '[^\w-]', ''), $stamp)
+        Copy-Item "$out\REPORT.html" $tgFile -Force
+        $cap = "{0} | S/N {1} | PASS {2} WARN {3} FAIL {4}" -f $K.Model, $K.Serial, $pass, $warns.Count, $fails.Count
+        if ($hasCurl) {
+            $tr = Send-TG @('-X', 'POST', "$api/sendMessage", '-d', "chat_id=$TelegramChatId", '--data-urlencode', "text@$sumFile")
+            if ($tr -match '"migrate_to_chat_id":(-?\d+)') {
+                $TelegramChatId = $matches[1]
+                Write-Host "   Group was upgraded - new chat id: $TelegramChatId (put this in your Gist)" -ForegroundColor Yellow
+                $tr = Send-TG @('-X', 'POST', "$api/sendMessage", '-d', "chat_id=$TelegramChatId", '--data-urlencode', "text@$sumFile")
+            }
+            $r2 = Send-TG @('-X', 'POST', "$api/sendDocument", '-F', "chat_id=$TelegramChatId", '-F', "caption=$cap", '-F', "document=@$tgFile")
+            if (Test-Path "$out\battery-report.html") { [void](Send-TG @('-X', 'POST', "$api/sendDocument", '-F', "chat_id=$TelegramChatId", '-F', "document=@$out\battery-report.html")) }
+        } else {
+            $body = [Text.Encoding]::UTF8.GetBytes((@{ chat_id = $TelegramChatId; text = $sumTxt } | ConvertTo-Json))
+            try { $rr = Invoke-RestMethod "$api/sendMessage" -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -ErrorAction Stop; $tr = '"ok":true' } catch { $tr = "error: $($_.Exception.Message)" }
+            $r2 = 'curl.exe not found - files not sent (Windows too old)'
+            Add-Content $tgLog $tr; Add-Content $tgLog $r2
+        }
+        if ($tr -match '"ok":true') { Write-Host "Telegram: summary sent." -ForegroundColor Green }
+        else {
+            Write-Host "Telegram ERROR: $tr" -ForegroundColor Red
+            if ($tr -match 'chat not found')   { Write-Host "  -> Wrong chat id, or the bot is not in the group. Add the bot to the group again." -ForegroundColor Red }
+            if ($tr -match 'Unauthorized')     { Write-Host "  -> Wrong bot token. Check the token in your Gist." -ForegroundColor Red }
+            if ($tr -match 'not enough rights|kicked|blocked') { Write-Host "  -> The bot was removed/blocked, or cannot post in the group." -ForegroundColor Red }
+            if ($tr -match 'Could not resolve|timed out|SSL|schannel') { Write-Host "  -> Internet/firewall problem on this laptop." -ForegroundColor Red }
+        }
+        if ($r2 -match '"ok":true') { Write-Host "Telegram: full report sent." -ForegroundColor Green } else { Write-Host "Telegram file error: $r2" -ForegroundColor Red }
+        Write-Host "Telegram log: $tgLog" -ForegroundColor DarkGray
+    }
+}
+
+}
+
 Clear-Host
 Write-Host "==============================================" -ForegroundColor Green
 Write-Host "            LAPTOP CHECK PRO" -ForegroundColor Green
@@ -56,12 +126,14 @@ if (-not $Mode) {
     Write-Host "  [2] PRO - buy check + Excel + Big Data (1,100,000 x 16,000) + design/video/gaming profile"
     Write-Host "  [3] Excel + Big Data only"
     Write-Host "  [4] Design / Video / Game / IT profile only"
-    Write-Host "  Starting [2] PRO automatically in 10 seconds - press 1-4 to choose..." -ForegroundColor Yellow
+    Write-Host "  [5] Send the LAST report to Telegram again (no test)"
+    Write-Host "  Tip: skip parts with  $Skip='stress,excel,big,perf'  before the command" -ForegroundColor DarkGray
+    Write-Host "  Starting [2] PRO automatically in 10 seconds - press 1-5 to choose..." -ForegroundColor Yellow
     $Mode = '2'
     $endT = (Get-Date).AddSeconds(10)
     try {
         while ((Get-Date) -lt $endT) {
-            if ([Console]::KeyAvailable) { $kc = [string][Console]::ReadKey($true).KeyChar; if ('1234'.Contains($kc) -and $kc) { $Mode = $kc; break } }
+            if ([Console]::KeyAvailable) { $kc = [string][Console]::ReadKey($true).KeyChar; if ('12345'.Contains($kc) -and $kc) { $Mode = $kc; break } }
             Start-Sleep -Milliseconds 100
         }
     } catch {}
@@ -72,6 +144,32 @@ $doBuy   = $Mode -notin '3', '4'
 $doExcel = $Mode -in '2', '3'
 $doBig   = $Mode -in '2', '3'
 $doPerf  = $Mode -in '2', '4'
+$sk = "$Skip".ToLower()
+$doStress = $sk -notmatch 'stress'
+if ($sk -match 'excel') { $doExcel = $false }
+if ($sk -match 'big')   { $doBig = $false }
+if ($sk -match 'perf')  { $doPerf = $false }
+if ($sk) { Write-Host "Skipping: $sk" -ForegroundColor Yellow }
+
+# ---- Mode 5: re-send the last report, no testing ----
+if ($Mode -eq '5') {
+    if (-not (Get-ChildItem $out -Force)) { Remove-Item $out -Force }
+    $desk = [Environment]::GetFolderPath('Desktop')
+    $last = Get-ChildItem $desk -Directory -Filter 'Laptop_Check_*' | Where-Object { Test-Path (Join-Path $_.FullName 'SUMMARY.txt') } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $last) { Write-Host "No earlier report found on the Desktop (Laptop_Check_... with SUMMARY.txt)." -ForegroundColor Red; return }
+    $out = $last.FullName
+    Write-Host "Re-sending report from: $out" -ForegroundColor Green
+    $summary = [IO.File]::ReadAllText((Join-Path $out 'SUMMARY.txt'), [Text.Encoding]::UTF8)
+    if ($summary -match 'S/N:\s*(\S+)') { $K.Serial = $matches[1] }
+    if ($summary -match '🖥\s*(.+?)\s*\|') { $K.Model = $matches[1] }
+    $pass = 0; $nw = 0; $nf = 0
+    if ($summary -match 'PASS (\d+) · WARN (\d+) · FAIL (\d+)') { $pass = [int]$matches[1]; $nw = [int]$matches[2]; $nf = [int]$matches[3] }
+    $warns = @(1..$nw | Where-Object { $nw -gt 0 }); $fails = @(1..$nf | Where-Object { $nf -gt 0 })
+    $stamp = $last.Name -replace '^Laptop_Check_', ''
+    if (-not $TelegramBotToken) { Write-Host "No Telegram token - use the tinyurl command." -ForegroundColor Red; return }
+    & $SendTG
+    return
+}
 
 # ---------------------------------------------------------------------
 Step "[1/7] Spec check: model, CPU, RAM"
@@ -254,6 +352,7 @@ if ($ct) { Add-R 'BIOS' 'Anti-theft module' (($ct | ForEach-Object CurrentSettin
 
 # ---------------------------------------------------------------------
 Step "[7/7] CPU stress + heat test (60 sec)"
+if (-not $doStress) { Add-R 'CPU' 'Stress test' 'Skipped' 'SKIP' } else {
 Write-Host "   Running CPU at 100% for 60 seconds (plug in the charger for best result)..."
 $sb = { $w = @(0, 0, 0, 0, 0, 0); $st = [DateTime]::UtcNow
         while ($true) { $el = ([DateTime]::UtcNow - $st).TotalSeconds; if ($el -ge 60) { break }
@@ -281,6 +380,7 @@ if ($win[0] -gt 0) {
 if ($temps.Count) {
     $tmax = ($temps | Measure-Object -Maximum).Maximum
     if ($tmax -lt 90) { Add-R 'CPU' 'Max temperature' "$tmax C" 'PASS' } else { Add-R 'CPU' 'Max temperature' "$tmax C" 'WARN' 'ក្តៅខ្លាំង' }
+}
 }
 
 
@@ -622,72 +722,7 @@ $R | Export-Csv -Path "$out\report.csv" -NoTypeInformation -Encoding UTF8
 Set-Clipboard -Value $summary
 Start-Process "$out\REPORT.html"
 
-# Telegram: send summary + full report (automatic when a token is given)
-if ($TelegramBotToken) {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $api = "https://api.telegram.org/bot$TelegramBotToken"
-    $tgLog = Join-Path $out 'telegram_log.txt'
-    if (-not $TelegramChatId) {
-        try { $u = Invoke-RestMethod "$api/getUpdates" -ErrorAction Stop } catch { $u = $null; Add-Content $tgLog "getUpdates error: $($_.Exception.Message)" }
-        $chats = @()
-        foreach ($x in @($u.result)) {
-            if ($x.message)        { $chats += $x.message.chat }
-            if ($x.my_chat_member) { $chats += $x.my_chat_member.chat }
-            if ($x.channel_post)   { $chats += $x.channel_post.chat }
-        }
-        $grp  = @($chats | Where-Object { $_.type -in 'group', 'supergroup', 'channel' }) | Select-Object -Last 1
-        $pick = if ($grp) { $grp } else { @($chats) | Select-Object -Last 1 }
-        if ($pick) {
-            $TelegramChatId = "$($pick.id)"
-            $tgName = if ($pick.title) { $pick.title } else { $pick.first_name }
-            Write-Host "   Telegram chat found: $tgName  (chat id: $TelegramChatId)" -ForegroundColor Green
-            Write-Host "   IMPORTANT: add this line to your Gist so it always works:  `$TelegramChatId = '$TelegramChatId'" -ForegroundColor Yellow
-        }
-    }
-    if (-not $TelegramChatId) {
-        Write-Host "Telegram NOT sent: no chat id. Telegram keeps bot messages only 24 hours." -ForegroundColor Red
-        Write-Host "  Fix: in your group send /start@Checks_Laptop_bot, run again, then put the chat id in your Gist." -ForegroundColor Red
-    } else {
-        Write-Host "Sending report to Telegram..." -ForegroundColor Yellow
-        function Send-TG([string[]]$fargs) {
-            $tr = (& curl.exe -s -S @fargs 2>&1) -join ' '
-            Add-Content $tgLog $tr
-            return $tr
-        }
-        $hasCurl = [bool](Get-Command curl.exe -ErrorAction SilentlyContinue)
-        $sumFile = Join-Path $out 'SUMMARY_tg.txt'
-        $sumTxt = if ($summary.Length -gt 3900) { $summary.Substring(0, 3900) + "`r`n..." } else { $summary }
-        [IO.File]::WriteAllText($sumFile, $sumTxt, (New-Object System.Text.UTF8Encoding($false)))
-        $tgFile = Join-Path $out ("Report_{0}_{1}.html" -f ($K.Serial -replace '[^\w-]', ''), $stamp)
-        Copy-Item "$out\REPORT.html" $tgFile -Force
-        $cap = "{0} | S/N {1} | PASS {2} WARN {3} FAIL {4}" -f $K.Model, $K.Serial, $pass, $warns.Count, $fails.Count
-        if ($hasCurl) {
-            $tr = Send-TG @('-X', 'POST', "$api/sendMessage", '-d', "chat_id=$TelegramChatId", '--data-urlencode', "text@$sumFile")
-            if ($tr -match '"migrate_to_chat_id":(-?\d+)') {
-                $TelegramChatId = $matches[1]
-                Write-Host "   Group was upgraded - new chat id: $TelegramChatId (put this in your Gist)" -ForegroundColor Yellow
-                $tr = Send-TG @('-X', 'POST', "$api/sendMessage", '-d', "chat_id=$TelegramChatId", '--data-urlencode', "text@$sumFile")
-            }
-            $r2 = Send-TG @('-X', 'POST', "$api/sendDocument", '-F', "chat_id=$TelegramChatId", '-F', "caption=$cap", '-F', "document=@$tgFile")
-            if (Test-Path "$out\battery-report.html") { [void](Send-TG @('-X', 'POST', "$api/sendDocument", '-F', "chat_id=$TelegramChatId", '-F', "document=@$out\battery-report.html")) }
-        } else {
-            $body = [Text.Encoding]::UTF8.GetBytes((@{ chat_id = $TelegramChatId; text = $sumTxt } | ConvertTo-Json))
-            try { $rr = Invoke-RestMethod "$api/sendMessage" -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -ErrorAction Stop; $tr = '"ok":true' } catch { $tr = "error: $($_.Exception.Message)" }
-            $r2 = 'curl.exe not found - files not sent (Windows too old)'
-            Add-Content $tgLog $tr; Add-Content $tgLog $r2
-        }
-        if ($tr -match '"ok":true') { Write-Host "Telegram: summary sent." -ForegroundColor Green }
-        else {
-            Write-Host "Telegram ERROR: $tr" -ForegroundColor Red
-            if ($tr -match 'chat not found')   { Write-Host "  -> Wrong chat id, or the bot is not in the group. Add the bot to the group again." -ForegroundColor Red }
-            if ($tr -match 'Unauthorized')     { Write-Host "  -> Wrong bot token. Check the token in your Gist." -ForegroundColor Red }
-            if ($tr -match 'not enough rights|kicked|blocked') { Write-Host "  -> The bot was removed/blocked, or cannot post in the group." -ForegroundColor Red }
-            if ($tr -match 'Could not resolve|timed out|SSL|schannel') { Write-Host "  -> Internet/firewall problem on this laptop." -ForegroundColor Red }
-        }
-        if ($r2 -match '"ok":true') { Write-Host "Telegram: full report sent." -ForegroundColor Green } else { Write-Host "Telegram file error: $r2" -ForegroundColor Red }
-        Write-Host "Telegram log: $tgLog" -ForegroundColor DarkGray
-    }
-}
+& $SendTG
 
 Write-Host ""
 Write-Host "DONE. Report folder: $out" -ForegroundColor Green
