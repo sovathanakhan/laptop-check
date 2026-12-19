@@ -24,6 +24,20 @@ function Add-R($cat, $item, $val, $st = 'INFO', $note = '') {
 }
 function GB($b) { [math]::Round([double]$b / 1GB, 1) }
 function Step($t) { Write-Host ""; Write-Host ">> $t" -ForegroundColor Cyan }
+$global:LcStop = $false
+function Test-Stop {
+    try {
+        while ([Console]::KeyAvailable) {
+            $kk = [Console]::ReadKey($true).KeyChar
+            if ($kk -eq '0' -and -not $global:LcStop) {
+                $global:LcStop = $true
+                Write-Host ""; Write-Host ">> [0] pressed: stopping tests - making report and sending..." -ForegroundColor Magenta
+            }
+        }
+    } catch {}
+    return $global:LcStop
+}
+function Go($flag) { if (Test-Stop) { return $false }; return [bool]$flag }
 function Ask($cat, $item, $question, $failNote) {
     $a = Read-Host "   $question  (Y = yes / N = no / Enter = skip)"
     if ($a -match '^[Yy]') { Add-R $cat $item 'Tested OK' 'PASS' }
@@ -132,6 +146,7 @@ if (-not $Mode) {
 }
 $Mode = "$Mode"
 Write-Host "Mode: $Mode" -ForegroundColor Green
+Write-Host "TIP: press 0 at any time to STOP the tests and send the report of tests already done." -ForegroundColor Magenta
 $doBuy   = $Mode -notin '3', '4'
 $doExcel = $Mode -in '2', '3'
 $doBig   = $Mode -in '2', '3'
@@ -218,7 +233,7 @@ foreach ($m in $mods) {
 
 if ($doBuy) {
 # ---------------------------------------------------------------------
-if ($doBat) {
+if (Go $doBat) {
 Step "[2/7] Battery report"
 $xmlPath = Join-Path $out 'battery.xml'
 powercfg /batteryreport /output "$out\battery-report.html" | Out-Null
@@ -263,7 +278,7 @@ if ($bs) {
 
 }
 # ---------------------------------------------------------------------
-if ($doSSD) {
+if (Go $doSSD) {
 Step "[3/7] SSD / storage health"
 foreach ($d in @(Get-PhysicalDisk)) {
     $rc = $d | Get-StorageReliabilityCounter
@@ -288,7 +303,7 @@ Add-R 'Storage' 'Drive C:' ("{0} GB free of {1} GB" -f (GB $c.FreeSpace), (GB $c
 
 }
 # ---------------------------------------------------------------------
-if ($doDev) {
+if (Go $doDev) {
 Step "[4/7] Screen, Wi-Fi, Bluetooth, camera, audio, drivers"
 foreach ($v in @(Get-CimInstance Win32_VideoController)) {
     $res = "{0} x {1}" -f $v.CurrentHorizontalResolution, $v.CurrentVerticalResolution
@@ -337,7 +352,7 @@ else { Add-R 'Devices' 'Driver errors' (($bad | ForEach-Object FriendlyName) -jo
 
 }
 # ---------------------------------------------------------------------
-if ($doWin) {
+if (Go $doWin) {
 Step "[5/7] Windows, activation, Excel (please wait ~20 sec)"
 $os = Get-CimInstance Win32_OperatingSystem
 $K.Win = $os.Caption -replace 'Microsoft ', ''
@@ -364,7 +379,7 @@ if ($xl) {
 
 }
 # ---------------------------------------------------------------------
-if ($doBios) {
+if (Go $doBios) {
 Step "[6/7] BIOS security (Lenovo)"
 $pw = Get-CimInstance -Namespace root\wmi -ClassName Lenovo_BiosPasswordSettings
 if ($pw) {
@@ -377,7 +392,7 @@ if ($ct) { Add-R 'BIOS' 'Anti-theft module' (($ct | ForEach-Object CurrentSettin
 }
 # ---------------------------------------------------------------------
 Step "[7/7] CPU stress + heat test (60 sec)"
-if (-not $doStress) { Add-R 'CPU' 'Stress test' 'Skipped' 'SKIP' } else {
+if (-not (Go $doStress)) { Add-R 'CPU' 'Stress test' 'Skipped' 'SKIP' } else {
 Write-Host "   Running CPU at 100% for 60 seconds (plug in the charger for best result)..."
 $sb = { $w = @(0, 0, 0, 0, 0, 0); $st = [DateTime]::UtcNow
         while ($true) { $el = ([DateTime]::UtcNow - $st).TotalSeconds; if ($el -ge 60) { break }
@@ -386,10 +401,13 @@ $sb = { $w = @(0, 0, 0, 0, 0, 0); $st = [DateTime]::UtcNow
 $jobs = 1..[Environment]::ProcessorCount | ForEach-Object { Start-Job -ScriptBlock $sb }
 $temps = @()
 for ($s = 60; $s -gt 0; $s -= 10) {
-    Write-Host "   ...$s s"; Start-Sleep 10
+    Write-Host "   ...$s s   (press 0 to stop)"
+    for ($q0 = 0; $q0 -lt 20; $q0++) { Start-Sleep -Milliseconds 500; if (Test-Stop) { break } }
+    if ($global:LcStop) { $jobs | Stop-Job; break }
     $tz = Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature | ForEach-Object { [math]::Round($_.CurrentTemperature / 10 - 273.15) }
     if ($tz) { $temps += ($tz | Measure-Object -Maximum).Maximum }
 }
+if ($global:LcStop) { $jobs | Remove-Job -Force; Add-R 'CPU' 'Stress test' 'Stopped (pressed 0)' 'SKIP' } else {
 $win = @(0, 0, 0, 0, 0, 0)
 foreach ($r1 in @($jobs | Wait-Job | Receive-Job)) { for ($q = 0; $q -lt 6; $q++) { $win[$q] += $r1[$q] } }
 $jobs | Remove-Job -Force
@@ -407,6 +425,7 @@ if ($temps.Count) {
     if ($tmax -lt 90) { Add-R 'CPU' 'Max temperature' "$tmax C" 'PASS' } else { Add-R 'CPU' 'Max temperature' "$tmax C" 'WARN' 'ក្តៅខ្លាំង' }
 }
 }
+}
 
 
 }
@@ -415,7 +434,7 @@ if ($temps.Count) {
 # =====================================================================
 #  BATTERY LIFE TEST (1 minute on battery)
 # =====================================================================
-if ($doBatLife) {
+if (Go $doBatLife) {
     Step "[BATTERY LIFE] 1-minute battery life test"
     $bst0 = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus | Select-Object -First 1
     if (-not $bst0) { Add-R 'Battery' 'Battery life test' 'No battery found' 'FAIL' 'រកមិនឃើញថ្ម' }
@@ -435,13 +454,14 @@ if ($doBatLife) {
             $rates = @()
             Write-Host "   Measuring power use for 60 seconds - keep screen on, do not use the laptop..."
             for ($t5 = 0; $t5 -lt 12; $t5++) {
-                Start-Sleep 5
+                for ($q0 = 0; $q0 -lt 10; $q0++) { Start-Sleep -Milliseconds 500; if (Test-Stop) { break } }
+                if ($global:LcStop) { break }
                 $bs5 = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus | Select-Object -First 1
                 if ($bs5.DischargeRate -gt 0) { $rates += [double]$bs5.DischargeRate }
                 Write-Host ("   ...{0} s  {1:N1} W" -f (($t5 + 1) * 5), ($bs5.DischargeRate / 1000))
             }
             $cap1 = [double]$bs5.RemainingCapacity
-            $rate = if ($rates.Count) { ($rates | Measure-Object -Average).Average } else { ($cap0 - $cap1) * 60 }
+            $rate = if ($global:LcStop -and $rates.Count -lt 2) { 0 } elseif ($rates.Count) { ($rates | Measure-Object -Average).Average } else { ($cap0 - $cap1) * 60 }
             if ($rate -gt 0) {
                 $hNow  = [math]::Round($cap1 / $rate, 1)
                 $hFull = if ($fullCap) { [math]::Round($fullCap / $rate, 1) } else { $null }
@@ -461,7 +481,7 @@ if ($doBatLife) {
 # =====================================================================
 #  EXCEL BIG-DATA TEST (real Excel, via COM automation)
 # =====================================================================
-if ($doExcel) {
+if (Go $doExcel) {
     Step "[EXCEL] Big-data test in real Microsoft Excel"
     Write-Host "   Excel limit: 1,048,576 rows x 16,384 columns per sheet." -ForegroundColor DarkGray
     if (-not (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\excel.exe')) {
@@ -472,7 +492,7 @@ if ($doExcel) {
     $cells = [double]$xr * $xc
     Write-Host ("   Auto size for {0} GB RAM: {1:N0} rows x {2} columns" -f $K.RAM, $xr, $xc)
 }
-if ($doExcel) {
+if (Go $doExcel) {
     $label = "{0:N0} x {1} ({2:N0} M cells)" -f $xr, $xc, ($cells / 1e6)
     $before = @(Get-Process EXCEL -ErrorAction SilentlyContinue | ForEach-Object Id)
     $xl = $null; $wb = $null; $xlPid = $null
@@ -556,7 +576,7 @@ if ($doExcel) {
 # =====================================================================
 #  BIG-DATA ENGINE TEST (1.5M+ rows, like Power Query / Power BI)
 # =====================================================================
-if ($doBig) {
+if (Go $doBig) {
     $br = 1100000; $bc = 16000; $budget = 120
     Step ("[BIG DATA] {0:N0} rows x {1:N0} columns ({2:N1} billion values) - streaming engine test" -f $br, $bc, ($br * [double]$bc / 1e9))
     if (-not ('LcBig2' -as [type])) {
@@ -613,7 +633,7 @@ public static class LcBig2 {
 # =====================================================================
 #  PERFORMANCE PROFILE: design / video / gaming / engineering
 # =====================================================================
-if ($doPerf) {
+if (Go $doPerf) {
     Step "[PERF] Performance profile: GPU, disk speed, memory speed"
     $onAC = (Get-CimInstance Win32_Battery | Select-Object -First 1).BatteryStatus -eq 2
     if (-not $onAC -and (Get-CimInstance Win32_Battery)) { Write-Host "   TIP: plug in the charger - laptops run slower on battery." -ForegroundColor Yellow }
@@ -708,6 +728,7 @@ if ($doPerf) {
 
 # ---------------------------------------------------------------------
 # KHMER SUMMARY + REPORT
+if ($global:LcStop) { Add-R 'System' 'Stopped early' 'Pressed 0' 'SKIP' 'បានបញ្ឈប់ដោយចុច 0 - Report មានតែតេស្តដែលបានធ្វើរួច' }
 $fails = @($R | Where-Object St -eq 'FAIL')
 $warns = @($R | Where-Object St -eq 'WARN')
 $skips = @($R | Where-Object St -eq 'SKIP')
